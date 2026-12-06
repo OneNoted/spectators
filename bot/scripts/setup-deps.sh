@@ -23,6 +23,11 @@ checkout() {
   fi
   local repo="$stage/$name"
   git init --quiet "$repo"
+  # no background gc/maintenance: an auto-gc after a merge rewrote .git/shallow under the next fetch
+  # ("fatal: shallow file has changed since we read it")
+  git -C "$repo" config gc.auto 0
+  git -C "$repo" config gc.autoDetach false
+  git -C "$repo" config maintenance.auto false
   for pair in "$@"; do
     pr=${pair%:*}
     sha=${pair#*:}
