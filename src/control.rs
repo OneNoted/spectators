@@ -1,4 +1,4 @@
-//! A local control socket, so admins can manage the cam from a shell: `mcspectate ctl approve <player>`.
+//! A local control socket, so admins can manage the cam from a shell: `spectators ctl approve <player>`.
 //! One command per connection: a line of words in, a line of text back.
 
 use crate::hub::Hub;
@@ -78,9 +78,9 @@ fn run(hub: &Hub, line: &str) -> String {
     }
 }
 
-/// `mcspectate ctl ...`: send one command to a running cam and print the answer.
+/// `spectators ctl ...`: send one command to a running cam and print the answer.
 pub async fn client(path: &Path, words: &[String]) -> Result<String> {
-    let mut s = UnixStream::connect(path).await.with_context(|| format!("is mcspectate running? (couldn't reach {})", path.display()))?;
+    let mut s = UnixStream::connect(path).await.with_context(|| format!("is spectators running? (couldn't reach {})", path.display()))?;
     s.write_all(format!("{}\n", words.join(" ")).as_bytes()).await?;
     let mut out = String::new();
     s.read_to_string(&mut out).await?;

@@ -1,4 +1,4 @@
-# mcspectate configuration. Every setting is optional; these are the defaults unless noted.
+# spectators configuration. Every setting is optional; these are the defaults unless noted.
 
 # Where Minecraft clients connect. Keep it on loopback and put a tunnel in front to share it.
 listen = "127.0.0.1:25566"
@@ -19,7 +19,7 @@ view_distance = 12
 # Approvals, the terrain cache and the lobby's registries live here (relative to this file).
 data_dir = "data"
 
-# Unix socket for `mcspectate ctl ...` (default: $XDG_RUNTIME_DIR/mcspectate.sock).
+# Unix socket for `spectators ctl ...` (default: $XDG_RUNTIME_DIR/spectators.sock).
 # Leave control_socket unset to use the current user's runtime directory.
 
 [feed]
@@ -35,7 +35,7 @@ addr = "127.0.0.1:25567"
 [access]
 # Names or UUIDs. Admins always get in and approve everyone else.
 admins = []
-# New players wait in the lobby until an admin lets them in (in game, or `mcspectate ctl approve <name>`).
+# New players wait in the lobby until an admin lets them in (in game, or `spectators ctl approve <name>`).
 require_approval = false
 
 [terrain]

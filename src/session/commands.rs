@@ -6,7 +6,7 @@ use crate::protocol::packets::{self as pk, Command};
 use crate::protocol::{Pkt, Text};
 use anyhow::Result;
 
-const SIDEBAR: &str = "mcspectate";
+const SIDEBAR: &str = "spectators";
 
 use std::{future::Future, pin::Pin};
 

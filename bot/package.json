@@ -1,8 +1,8 @@
 {
-  "name": "spectators",
+  "name": "spectators-bot",
   "version": "1.0.0",
   "private": true,
-  "description": "A Minecraft 26.3 survival bot with a live spectator server for vanilla clients.",
+  "description": "The Minecraft 26.3 survival bot bundled with spectators (it feeds the spectator server).",
   "license": "MIT",
   "type": "commonjs",
   "main": "bot.js",

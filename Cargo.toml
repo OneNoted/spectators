@@ -1,5 +1,5 @@
 [package]
-name = "mcspectate"
+name = "spectators"
 version = "0.2.0"
 edition = "2021"
 description = "Watch someone's Minecraft world live from a real client: a spectator proxy for Minecraft 26.3"

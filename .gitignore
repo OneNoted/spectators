@@ -1,29 +1,35 @@
+# ---- spectators server ----
+/target
+/data
+/spectators.toml
+/relay
+tools/vanilla/*.class
+tools/vanilla/*.jar
+tools/vanilla/versions/
+tools/vanilla/libraries/
+tools/vanilla/reports/
+tools/vanilla/capture.txt
+
+# ---- bundled bot (bot/) ----
 # secrets + credentials
 notify.json
 auth-cache/
-# runtime state / logs / big artefacts
-jobs-resume.json
+config.json
+owners.json
+.env
+.env.*
+# runtime state / logs / dependencies
+farm.json
 farm.json.bak
+jobs-resume.json
+jobs-resume.json.tmp
 spawns.json
-bot.log
-bot.out
-msa.log
+storage.json
 shots/
+*.log
+bot.out
 node_modules/
 deps/
 *.tgz
-storage.json
-config.json
-owners.json
-farm.json
-*.log
-.env
-.env.*
-jobs-resume.json.tmp
+
 mise.local.toml
-spectator/tools/vanilla/*.class
-spectator/tools/vanilla/*.jar
-spectator/tools/vanilla/versions/
-spectator/tools/vanilla/libraries/
-spectator/tools/vanilla/reports/
-spectator/tools/vanilla/capture.txt

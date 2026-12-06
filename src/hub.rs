@@ -463,7 +463,7 @@ impl Hub {
         self.members.lock().unwrap().values().filter(|m| m.standing == Standing::Pending).map(|m| m.name.clone()).collect()
     }
     pub fn request_access(&self, name: &str) {
-        tracing::info!("{name} is waiting for approval (`mcspectate ctl approve {name}`)");
+        tracing::info!("{name} is waiting for approval (`spectators ctl approve {name}`)");
         let _ = self.notice_tx.send(Notice::AccessRequest { name: name.to_string() });
     }
     /// Approve or deny someone (online or not). Returns a message for whoever asked.

@@ -1,154 +1,177 @@
 # spectators
 
-Watch a survival bot work from inside Minecraft. Join its camera with an ordinary Java 26.3 client, follow it down a mine shaft, or open its inventory to see what made it back to the farm.
+**A Minecraft spectator server: let friends watch someone play, live, from their own unmodified Minecraft client.**
 
-## Watch it live (mcspectate)
+spectators is a small server that your friends join like any other. It has no world of its own. Instead it shows exactly what one player, the **subject**, sees: the terrain, mobs, other players, weather and chat, plus the subject walking around in their own skin. Spectators fly through it in spectator mode, ride along behind the subject's eyes, peek at their inventory, and wait on a floating island while the subject is offline.
 
-With the bot running, open a second terminal in the checkout and run `mise run spectate`. In Minecraft **Java Edition 26.3**, add **localhost:25566** to the multiplayer server list. The Rust server receives a read-only feed from the bot. Spectators can fly through previously seen terrain, and their movements, chat and inventory clicks stay on the spectator server.
+Nothing a spectator does reaches the subject or the real server. It's a read-only window. It's built for Minecraft Java **26.3** (protocol 777).
 
-| In game | What you see |
-| --- | --- |
-| `/follow` | Ride the bot's camera. Sneak to detach, or click a mob to follow it. |
-| `/inv` | Live armor, offhand, inventory and hotbar. |
-| `/status` | Toggle the sidebar showing position, dimension, health, food, ping and held item. |
-| While the bot is offline | Meet other watchers on the floating lobby island. The lobby needs the registries from one successful feed session. |
+```
+  real server ──▶ subject's client ── tap ──feed──▶ spectators ◀── spectators' Minecraft clients
+                  (a player or a bot)                             (localhost:25566)
+```
 
-The default camera binds to loopback and authenticates spectators with Mojang. To share it, forward the spectator port and enable approvals. The tap and operator panel belong on the bot host. See the [mcspectate operator guide](spectator/README.md).
+A **tap** inside the subject's client streams the exact bytes the server sends it, plus a little live state (pose, health, inventory). spectators caches the world from that stream and serves it to everyone watching.
 
 ## Quick start
 
-You need Git, [mise](https://mise.jdx.dev) and a C linker. Run the last command in a second terminal.
+You need [mise](https://mise.jdx.dev) (or Rust 1.96) and a C linker.
 
 ```bash
-git clone https://github.com/OneNoted/spectators.git
-cd spectators
-mise trust && mise run setup
-mise run start
-mise run spectate
+git clone https://github.com/OneNoted/spectators.git && cd spectators
+mise trust && mise run setup     # builds the server
+mise run start                   # serves localhost:25566 and waits for a feed on 127.0.0.1:25567
 ```
 
-Setup installs pinned Node and Rust, assembles the patched dependencies, builds mcspectate, and prompts for your connection settings on a terminal. On a headless install, copy `config.example.json` to `config.json` and edit it, or set `MC_HOST` and `MC_USERNAME`. Microsoft sign-in prints a device-code link on first start. The bot uses **your own Microsoft account**. Follow the target server's rules about bots and automation.
+Then connect a subject (see [Feeding it](#feeding-it)). In Minecraft Java **26.3**, open **Multiplayer → Add Server**, enter **localhost:25566**, join, and type `/follow`.
 
-Without mise, use Node **26.13.1** with npm, Git, Bash and Rust **1.96.1**. Run `npm run setup`, then `cargo build --manifest-path spectator/Cargo.toml --release --locked`. Use `npm start` for the bot and `(cd spectator && ./target/release/mcspectate)` for the camera. Chromium is optional for panel screenshots and curl is required for `./ctl`.
+The server runs fine before the subject connects. On a fresh install it needs one feed session to learn the world's registries. After that, spectators can wait in the lobby during outages and are warped back in when the feed resumes.
 
-## What the bot does
+## What spectators can do
 
-- Harvests wheat and melons, replants, bakes bread, and keeps supplies in a farm chest.
-- Lights surface and cave spawn sites, records hostile spawns, clears nearby spawners and renders top-down maps.
-- Mines ore veins, gathers coal, crafts equipment, deposits valuables and retrieves dropped gear after death.
-- Eats, surfaces for air, fights back, takes shelter, and disconnects in an emergency. It can leave briefly so other players can sleep.
-- Runs watched jobs, reports progress in game, and optionally mirrors chat and short status updates to Discord.
+| In game | What happens |
+| --- | --- |
+| `/follow` | Ride the subject's camera. Sneak to let go, or left-click any mob to follow it instead. |
+| `/inv` | Open the subject's live inventory: armor, offhand, main inventory and hotbar. |
+| `/status` | Toggle the sidebar showing health, food, position, dimension, held item and ping, with real game icons. |
+| Roam | Fly anywhere the subject has been. Every chunk it has seen is cached and saved to disk. |
+| Lobby | While the subject is offline, wait on a floating island in a frozen sunset. Walk, bounce on the slime pads, climb the parkour spiral, and bonk the other watchers. |
+| Chat | Spectator chat stays among the spectators. |
 
-## Configuration and state
+It also mirrors entities, block changes, sounds, particles, boss bars, scoreboards, the tab list and the locator bar, with the subject marked in aqua. With online mode on, real Mojang accounts and skins are used.
 
-`config.example.json` documents every bot setting. A minimal private `config.json` looks like this:
+## Feeding it
 
-```json
-{
-  "server": { "host": "localhost", "port": 25565 },
-  "username": "survival-bot",
-  "auth": "microsoft"
+| Subject | How |
+| --- | --- |
+| A mineflayer bot | Load [`feeders/mineflayer.js`](feeders/mineflayer.js) in the bot: `require('./feeders/mineflayer.js')(bot, { port: 25567 })`. It needs the raw packet recorder from the bundled bot's `bot.js` (`globalThis.rawLog`), because the camera replays everything since login. |
+| The bundled bot | `mise run bot:setup`, then `mise run bot:start`. It loads the tap by itself. See [bot/](bot/README.md). |
+| Anything else | Implement the [feed protocol](#feed-protocol). |
+
+## Sharing it
+
+By default spectators listens on loopback only. Before letting other people in:
+
+1. Copy `spectators.example.toml` to `spectators.toml`, then set `require_approval = true` under `[access]` and add yourself to `admins`.
+2. Keep `online_mode = true` so Mojang verifies every account.
+3. Expose **only** the spectator port (25566), using port forwarding, a TCP tunnel or SSH: `ssh -N -L 25566:127.0.0.1:25566 you@host`. Never expose the feed port (25567). It carries the subject's world and inventory.
+
+Newcomers wait in a separate lobby until an admin approves them. Approval works through a clickable prompt in chat, `/approve <name>` in game, or from a shell:
+
+```bash
+mise run ctl -- status
+mise run ctl -- pending
+mise run ctl -- approve <player>      # also: deny, revoke, kick, approved
+```
+
+Approvals are saved in `data/approved.json`. The server list hides watcher names by default, and `public_subject_name` can replace the subject's name there. Every setting is optional and documented in [`spectators.example.toml`](spectators.example.toml).
+
+## Performance
+
+Measured on a desktop with a mining bot on a busy server as the subject and three spectators in its world:
+
+| | |
+|---|---|
+| CPU, steady | about 0.3% of one core |
+| CPU, a spectator joining | about 15 ms (cached, pre-compressed chunks) |
+| Memory | about 20 MB resident |
+| Bandwidth per spectator | about 3 MiB of initial terrain, then live packets only |
+| Tap overhead in the subject | negligible: event-loop delay p99 5 ms, no stalls on joins |
+| Terrain cache on disk | about 4 MB per 500 chunks |
+
+Each packet is compressed once and shared by every spectator, so extra spectators cost little. There's no hosted part and nothing to pay for.
+
+## Feed protocol
+
+The feed is TCP. Frames in both directions are `[u32 big-endian length of the rest][u8 type][payload]`.
+
+From the tap:
+
+| type | payload |
+|---|---|
+| 1 `HELLO` | JSON `{username, uuid, entityId}`. Starts a session and resets the cache. |
+| 2 `CONFIG` | A clientbound configuration packet, exact bytes (id + body). |
+| 3 `PLAY` | A clientbound play packet, exact bytes. |
+| 4 `POSE` | `f64 x, f64 y, f64 z, f32 yaw, f32 pitch, u8 on_ground`, sent when it changes. |
+| 5 `STATUS` | JSON `{health, food, x, y, z, dim, held, heldId, ping}`. |
+| 6 `CHAT` | JSON `{json, plain}`: a player chat line, already decoded. |
+| 7 `HISTORY_DONE` | The replay of everything from before the connection is complete. |
+| 8 `POSITIONS` | JSON `{req, bot: pose, entities: [{id, uuid, x, y, z, yaw, pitch, headYaw, onGround}]}`. |
+| 9 `SWING` | The subject swung its arm. |
+| 10 `DIG` | JSON `{x, y, z, ms}` when digging starts, or `{end: true}`. |
+| 11 `EQUIPMENT` | JSON `{slots: [hex × 6]}`: main hand, offhand, feet, legs, chest, head (raw item stacks). |
+| 12 `OFFLINE` | JSON `{reason}`: the subject left. A new `HELLO` follows when it's back. |
+| 13 `INVENTORY` | JSON `{slots: [hex × 46]}` in player-window order. |
+
+To the tap: `0x81` with JSON `{req}` asks for a `POSITIONS` reply. Joins use it to place every entity exactly where the subject sees it, in stream order.
+
+Packets must be the exact bytes the server sent. mineflayer's protocol library rewrites `set_equipment` buffers while parsing them, so the mineflayer feeder puts those bits back.
+
+## Development
+
+```bash
+mise run check    # cargo fmt --check, clippy -D warnings, tests, plus the feeder and bot checks
+```
+
+Every packet spectators builds itself is pinned byte for byte by golden tests in `src/protocol/packets.rs`. The expected bytes come from the real 26.3 encoders: a small Java harness runs the server jar's own codecs ([`tools/vanilla/`](tools/vanilla/README.md)).
+
+### Building a space
+
+The island design lives in `src/lobby/island.rs` and uses world coordinates. A structure is an ordinary function that takes a `&mut Structure` and an origin. For example, a lookout with a light on each corner:
+
+```rust
+fn lookout(b: &mut Structure, (x, y, z): (i32, i32, i32)) {
+    b.fill((x - 2, y, z - 2), (x + 2, y, z + 2), CALCITE);
+    for dx in [-2, 2] {
+        for dz in [-2, 2] {
+            b.place((x + dx, y + 1, z + dz), END_ROD);
+        }
+    }
 }
 ```
 
-`MC_HOST`, `MC_PORT`, `MC_USERNAME` and `MC_AUTH` take precedence. Choose `offline` only for an upstream server that accepts offline identities. Spectator authentication is configured independently. By default the base is the reported spawn or the first join position. The lighting and spawner jobs centre on the recorded farm when one exists. You can override individual landmarks in `world`.
+To use it:
+- Call `lookout(&mut b, (4, FLOOR + 3, 0))` before `b.chunks(...)`, and use `b.ring(...)` for circular decoration.
+- Block constants live in `protocol/ids.rs`. To add a state, run `python3 tools/block-state.py /path/to/reports/blocks.json 'purpur_pillar[axis=x]'`.
+- The island fixture checks the complete packet stream, so an intentional redesign needs a new reviewed fixture.
 
-For an existing farm, supply `world.farm` or restore your private `farm.json`. Its format is illustrated in `farm.example.json`. For a new one, approach the base with a stone or diamond hoe, bucket, seeds, logs for the border and a chest. Pause the autopilot, stop its job and wait for `J.status()?.done` before running the farm example. The example searches loaded ground near the base, checks for nearby construction, builds the plot and places storage just outside its south edge.
+Floating decorations are `Display::new(id, (x, y, z))` in `lobby/mod.rs`, using `display.text(caption, scale)` or `display.item(item, scale)`.
 
-```bash
-./ctl eval 'AP.off(); J.stop()'
-./ctl eval 'J.status()'
-./ctl eval "$(cat examples/build-farm.js)"
-./ctl eval 'AP.on()'
+Each command in `session/commands.rs` declares its aliases, availability, completion source, help, optional menu button and handler:
+
+```rust
+command!(["echo_player"], Admin, OnlinePlayer, "Echo a player name.", None,
+    |s, name| s.say(Text::new(name.to_owned())).await),
 ```
 
-| Private file | Purpose |
-| --- | --- |
-| `config.json` | Server, account, auth and optional world overrides. |
-| `auth-cache/` | Microsoft session credentials. |
-| `farm.json`, `jobs-resume.json`, `spawns.json`, `storage.json` | Farm layout, unfinished job and prelude, spawn sightings and last chest inventory. |
-| `owners.json` | Optional JSON list of players allowed to issue in-game `!commands`. Read on each command. |
-| `notify.json` | Optional Discord webhook. Copy `notify.example.json`, set `webhook` and restrict file permissions. An empty or missing webhook disables Discord delivery. |
-| `spectator/mcspectate.toml`, `spectator/data/`, `spectator/relay/` | Optional camera configuration, cached terrain/approvals and private deployment files. |
+A sidebar line is a row in `sidebar_packets`:
 
-Keep a separate checkout and state directory for each world. Restore the original farm layout and Microsoft cache when migrating an existing installation. Runtime state and logs are ignored by Git.
-
-## Control panel and CLI
-
-Open **http://127.0.0.1:3007/** for the command box, log and first-person view. The browser viewer also runs at **http://127.0.0.1:3008/**. The operator API can execute arbitrary JavaScript in the bot process. Keep port 3007 private.
-
-```bash
-./ctl status
-./ctl log 30
-./ctl cmd 'help'
-./ctl eval 'J.status()'
-./ctl eval "J.runFile('scripts/job-ore.js', 'globalThis.oreWant = { raw_iron: 20 };')"
-./ctl shot
+```rust
+lines.push(row(Text::block("grass_block_side"), format!("Altitude {:.0}", s.y)));
 ```
 
-`GET /status` reports position, inventory and health. `GET /log?n=30` returns text. `POST /cmd` accepts a plain command body and returns JSON. It returns HTTP 503 while disconnected. `GET /shot` captures the browser view and `GET /shot.png` serves the latest capture. `./ctl stop` stops a foreground command. Use `J.stop()` for a watched job and `AP.off()` to pause scheduling another. The in-game allowlist cannot grant access to `js`.
+### Layout
 
-### Running under systemd
-
-For a checkout in `~/src/spectators`, save the following as `~/.config/systemd/user/spectators.service`. Replace `/usr/bin/mise` with the output of `command -v mise`. Complete setup first.
-
-```ini
-[Unit]
-Description=Minecraft survival bot
-After=network-online.target
-
-[Service]
-WorkingDirectory=%h/src/spectators
-ExecStart=/usr/bin/mise run start
-Restart=on-failure
-RestartSec=20
-
-[Install]
-WantedBy=default.target
+```
+src/
+  main.rs          CLI: run, ctl
+  config.rs        spectators.toml
+  protocol/        codec (varints, framing), text (components, icons), crypto, ids, packets
+  net.rs           framed, compressed, encrypted connections
+  feed.rs          the link to the tap
+  world.rs         the subject's world: what's cached, what's forwarded
+  terrain.rs       the chunk cache (and its file format)
+  hub.rs           shared state and events
+  session/         a spectator: login, play loop, commands
+  space.rs         space state, player membership and gameplay input
+  lobby/           the waiting island, structures and display entities
+  access.rs        admins and approvals
+  control.rs       the ctl socket
+feeders/
+  mineflayer.js    the tap for mineflayer bots
+bot/               the survival bot we built this for (optional)
 ```
 
-Run `systemctl --user daemon-reload` and `systemctl --user enable --now spectators`. Read the sign-in prompt with `journalctl --user -u spectators -f`. A duplicate-login kick leaves the process offline so the account holder can play. Restart the service when the account is free.
+## License
 
-## Architecture
-
-`bot.js` owns the connection, control API and raw packet recorder. At each new connection's first spawn it clears the module cache and reinstalls the following factories with `(bot, mcData, log)`. Their namespaces are available to operator scripts. Timers, hooks and session state survive or are replaced explicitly on reload.
-
-| Module in scripts/ | Global | Responsibility |
-| --- | --- | --- |
-| guards.js | G | Hand queue, breathing, defense, shelter, death record and junk sweep. |
-| tunnel.js | T | Protected excavation, local route planning, bridging and vein mining. |
-| lib.js | L | Crafting grid, workbench, armor and tree harvesting. |
-| surface.js | S | Surface travel, pickup, sugar cane, leather and chest deposits. |
-| farm.js | F | Farm geometry, crop cycle, bread, chest storage and timer. |
-| minimap.js | M | Terrain scans, light propagation and PNG maps. |
-| triggers.js | — | Sleep and chat triggers. |
-| spawns.js | S2 | Spawn log and hotspot queries. |
-| jobs.js | J | Job execution, progress, watchdog and reconnect recovery. |
-| notify.js | N | Status messages, chat mirror and quoted replies. |
-| autopilot.js | AP | Job selection, supply preemption and cooldowns. |
-
-`viewer.js` translates 26.3 block states for prismarine-viewer's 1.21.4 assets. `spectator.js` loads the separate native-client feed. Changes to `bot.js`, configuration or shared process helpers take effect on restart.
-
-### Jobs and autopilot
-
-Each `scripts/job-*.js` file is an async function **body**. The API supplies `bot, H, Vec3, mcData, goals, log, sleep`. A body starts work with `return J.run(name, async ctx => { … })`. Set the current step with `ctx.step()`, report progress or failure with `ctx.ok()` and `ctx.fail()`, and call `ctx.check()` or `ctx.wait()` in loops. `ctx.calm()` waits for combat to subside. Combat interruptions do not count toward fail-fast thresholds.
-
-`J.runFile(file, prelude)` saves the file and prelude so a recent unfinished job can restart after reconnect. The watchdog reports **STALL** for lack of progress, **STUCK** for lack of movement on a travel step, and **LOWHP** below ten health points. Repeated stalls at the same position interrupt movement, ask nearby players for help, then relog.
-
-The autopilot checks every ten seconds and selects new work after thirty idle seconds. Recovery after death takes priority, followed by supplies, torch crafting or coal, lighting, spawners and farm tending. Gear, loaded terrain and cooldowns determine which jobs can make progress.
-
-## Safety and Minecraft 26.3 caveats
-
-- The pathfinder walks with digging disabled. The tunneller checks the farm footprint, spawn radius, nearby liquids and overhead dripstone before excavating. It accepts natural block types, recognized mineshaft/dungeon terrain, its own blocks and common rubble deep underground. Block type and nearby features are heuristics for detecting builds.
-- Animal harvesting is off by default. Even if an operator sets `globalThis.allowAnimalKills`, the leather routine skips animals near builds and in detected enclosures.
-- Hand operations share `bot.withHand`. Hand equips resend `held_item_slot` because the server can keep an old slot. The offhand sweep moves non-shield items from slot 45. A wrong solid block placed during torch work is recovered, and repeated desync triggers a relog.
-- The junk sweep sends the drop-stack player action (status 4 on 26.3). Window drops to slot −999 desync inventory. During jobs the sweep runs between tunnel steps.
-- Eating has a deadline and a periodic retry. Combat avoids changing weapons mid-bite. Damage packets encode the attacker's ID plus one. Whispers use the directly signed `/msg` command.
-- Walking races a hard timeout. A frozen mid-air position triggers a jump nudge and then a relog. Grid crafting uses explicit window clicks for the bot's 3×3 recipes.
-- The client misses light updates. `M.computeLight` propagates light from loaded sources with breadth-first search. Ore, lighting and spawner jobs search from a grid because distant blocks can be missed from one origin.
-
-## Development and credits
-
-`mise run check` compiles every owned JavaScript file for syntax, lints it, tests the configuration and runtime helpers with a mock bot, checks Rust formatting, runs Clippy with warnings denied and runs the Rust tests. These checks do not require a Minecraft or Microsoft session. Use `npm run check` and `npm run lint` for the JavaScript checks alone.
-
-The 26.3 stack builds on [PrismarineJS](https://github.com/PrismarineJS) and on the authors of the unmerged 26.3 pull requests it pins. Thank you all. The exact upstream PRs, pinned revisions and local fixes are documented in the [dependency notes](patches/README.md). Project code is available under the [MIT license](LICENSE).
+[MIT](LICENSE). The bundled bot builds on [PrismarineJS](https://github.com/PrismarineJS) and on the authors of the unmerged 26.3 pull requests it pins. Thank you all.

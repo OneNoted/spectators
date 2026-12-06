@@ -1,10 +1,10 @@
-//! mcspectate: watch someone's Minecraft world live from a real 26.3 client.
+//! spectators: watch someone's Minecraft world live from a real 26.3 client.
 //!
 //! ```text
-//!   subject's client ── tap ──feed──▶ mcspectate ◀── Minecraft clients (spectators)
+//!   subject's client ── tap ──feed──▶ spectators ◀── Minecraft clients (spectators)
 //! ```
 //!
-//! The tap streams the exact packets the real server sends the subject; mcspectate caches the world
+//! The tap streams the exact packets the real server sends the subject; spectators caches the world
 //! and serves it to spectators. Nothing a spectator does ever reaches the subject or the server.
 
 mod access;
@@ -30,7 +30,7 @@ use std::sync::Arc;
 #[command(version, about)]
 struct Cli {
     /// Configuration file (missing = defaults).
-    #[arg(short, long, default_value = "mcspectate.toml", global = true)]
+    #[arg(short, long, default_value = "spectators.toml", global = true)]
     config: PathBuf,
     #[command(subcommand)]
     command: Option<Cmd>,
@@ -58,7 +58,7 @@ fn main() -> Result<()> {
         }
         Cmd::Run => {
             tracing_subscriber::fmt()
-                .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "mcspectate=info".into()))
+                .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "spectators=info".into()))
                 .with_target(false)
                 .init();
             runtime.block_on(run(cfg))

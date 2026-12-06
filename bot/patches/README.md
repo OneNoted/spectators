@@ -1,6 +1,6 @@
 # The 26.3 dependency build
 
-From the repository root, run `bash scripts/setup-deps.sh`. With mise, `mise run setup` also builds mcspectate. Setup never logs in to Minecraft. A plain npm installation provides the released JavaScript packages and lint tools. Run setup again after replacing `node_modules/` to restore 26.3 support.
+From the repository root, run `bash scripts/setup-deps.sh`. With mise, `mise run setup` also builds spectators. Setup never logs in to Minecraft. A plain npm installation provides the released JavaScript packages and lint tools. Run setup again after replacing `node_modules/` to restore 26.3 support.
 
 | Upstream | Integrated pull requests |
 | --- | --- |

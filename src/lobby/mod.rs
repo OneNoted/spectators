@@ -98,7 +98,7 @@ pub fn scene(hub: &Hub, who: &Identity, reg: &Registries, commands: Pkt, back: b
     let dimension = reg.overworld?;
     let subject = hub.subject_name();
     let mut v = vec![
-        pk::login(who.entity_id, dimension, "mcspectate:lobby", 6, 2),
+        pk::login(who.entity_id, dimension, "spectators:lobby", 6, 2),
         who.tab_entry(2),
         pk::abilities(false),
         pk::set_health(20.0, 20, 5.0),

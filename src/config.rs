@@ -1,4 +1,4 @@
-//! `mcspectate.toml`. Every field is optional; see `mcspectate.example.toml`.
+//! `spectators.toml`. Every field is optional; see `spectators.example.toml`.
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -20,7 +20,7 @@ pub struct Config {
     pub view_distance: i32,
     /// State lives here: approvals, the terrain cache, the waiting room's registries.
     pub data_dir: PathBuf,
-    /// Unix socket for `mcspectate ctl`. Defaults to `$XDG_RUNTIME_DIR/mcspectate.sock`.
+    /// Unix socket for `spectators ctl`. Defaults to `$XDG_RUNTIME_DIR/spectators.sock`.
     pub control_socket: Option<PathBuf>,
     pub feed: FeedConfig,
     pub access: AccessConfig,
@@ -118,5 +118,5 @@ impl Config {
 
 pub fn default_socket() -> PathBuf {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    dir.join("mcspectate.sock")
+    dir.join("spectators.sock")
 }

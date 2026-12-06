@@ -1,7 +1,7 @@
-// mcspectate feeder for mineflayer bots: the only part of the spectator cam that runs inside the bot.
+// spectators feeder for mineflayer bots: the only part of the spectator cam that runs inside the bot.
 //
 // It streams the bot's clientbound packets (exact server bytes) plus a little live state (pose,
-// health, inventory, chat) to mcspectate over TCP. It never writes anything to the bot's connection.
+// health, inventory, chat) to spectators over TCP. It never writes anything to the bot's connection.
 //
 // Install once per bot process; it follows the bot across reconnects by itself (it wraps
 // mineflayer.createBot and attaches to each new bot when it spawns):
@@ -9,7 +9,7 @@
 //   const start = require('./feeders/mineflayer.js')
 //   globalThis.spec = start(bot, { port: 25567, log: console.log })
 //
-// mcspectate can also install it for you through a control panel; see `[feed.inject]` in the config.
+// spectators can also install it for you through a control panel; see `[feed.inject]` in the config.
 //
 // Wire format (both directions): [u32 BE length of the rest][u8 type][payload]; see README.md.
 'use strict'

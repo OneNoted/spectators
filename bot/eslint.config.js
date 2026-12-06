@@ -3,7 +3,7 @@ const globals = require('globals')
 
 const namespaces = Object.fromEntries('G T L S F M S2 J N AP'.split(' ').map((name) => [name, 'readonly']))
 module.exports = [
-  { ignores: ['deps/**', '**/target/**', 'auth-cache/**', 'spectator/relay/**', 'spectator/data/**', 'shots/**'] },
+  { ignores: ['deps/**', '**/target/**', 'auth-cache/**', 'shots/**'] },
   js.configs.recommended,
   {
     languageOptions: { sourceType: 'commonjs', globals: { ...globals.node, ...namespaces } },

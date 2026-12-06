@@ -3,7 +3,7 @@
 These run the 26.3 **server jar's own codecs**, so the protocol details in this repo don't rest on
 anyone's reading of the format.
 
-- `Golden.java` prints the exact bytes vanilla encodes for every packet mcspectate builds itself; the
+- `Golden.java` prints the exact bytes vanilla encodes for every packet spectators builds itself; the
   golden tests in `src/protocol/packets.rs` hold the Rust builders to them.
 - `Decode.java` decodes a captured session (`<state> <packet id> <hex>` per line, as written by a raw
   test client) with the vanilla codecs, rebuilding the synced registries from the capture's own
