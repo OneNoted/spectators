@@ -1,0 +1,161 @@
+//! Online-mode login: the server key, the AES/CFB8 stream cipher and Mojang session verification.
+
+use aes::cipher::{BlockEncrypt, KeyInit};
+use aes::Aes128;
+use anyhow::{bail, Context, Result};
+use rsa::pkcs8::EncodePublicKey;
+use rsa::{Pkcs1v15Encrypt, RsaPrivateKey};
+use sha1::{Digest, Sha1};
+
+/// The RSA key pair announced in the encryption request.
+pub struct ServerKey {
+    private: RsaPrivateKey,
+    pub public_der: Vec<u8>,
+}
+
+impl ServerKey {
+    pub fn generate() -> Result<Self> {
+        let private = RsaPrivateKey::new(&mut rand::thread_rng(), 1024).context("generating the server key")?;
+        let public_der = private.to_public_key().to_public_key_der().context("encoding the server key")?.into_vec();
+        Ok(ServerKey { private, public_der })
+    }
+    pub fn decrypt(&self, data: &[u8]) -> Result<Vec<u8>> {
+        self.private.decrypt(Pkcs1v15Encrypt, data).context("decrypting the client's key")
+    }
+}
+
+/// AES-128 in CFB8 mode, the protocol's stream cipher (key = IV = shared secret).
+pub struct Cfb8 {
+    aes: Aes128,
+    shift: [u8; 16],
+}
+
+impl Cfb8 {
+    pub fn new(secret: &[u8]) -> Result<Self> {
+        let shift: [u8; 16] = secret.try_into().context("the shared secret must be 16 bytes")?;
+        Ok(Cfb8 { aes: Aes128::new(&shift.into()), shift })
+    }
+    fn keystream_byte(&self) -> u8 {
+        let mut block = self.shift.into();
+        self.aes.encrypt_block(&mut block);
+        block[0]
+    }
+    fn push(&mut self, ciphertext: u8) {
+        self.shift.copy_within(1.., 0);
+        self.shift[15] = ciphertext;
+    }
+    pub fn encrypt(&mut self, buf: &mut [u8]) {
+        for b in buf {
+            *b ^= self.keystream_byte();
+            self.push(*b);
+        }
+    }
+    pub fn decrypt(&mut self, buf: &mut [u8]) {
+        for b in buf {
+            let c = *b;
+            *b ^= self.keystream_byte();
+            self.push(c);
+        }
+    }
+}
+
+/// Minecraft's "server hash": a SHA-1 printed as a signed two's-complement hex number.
+pub fn server_hash(server_id: &str, secret: &[u8], public_der: &[u8]) -> String {
+    let mut digest: [u8; 20] = Sha1::new().chain_update(server_id).chain_update(secret).chain_update(public_der).finalize().into();
+    let negative = digest[0] & 0x80 != 0;
+    if negative {
+        // two's complement
+        let mut carry = true;
+        for b in digest.iter_mut().rev() {
+            *b = !*b;
+            if carry {
+                (*b, carry) = b.overflowing_add(1);
+            }
+        }
+    }
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let trimmed = hex.trim_start_matches('0');
+    format!("{}{}", if negative { "-" } else { "" }, if trimmed.is_empty() { "0" } else { trimmed })
+}
+
+/// A verified Mojang profile.
+#[derive(Clone, Debug, Default)]
+pub struct Profile {
+    pub id: u128,
+    pub name: String,
+    pub properties: Vec<Property>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Property {
+    pub name: String,
+    pub value: String,
+    pub signature: Option<String>,
+}
+
+/// Ask the session server whether `name` really joined with this server hash.
+pub async fn has_joined(session_server: &str, name: &str, hash: &str, permit: tokio::sync::OwnedSemaphorePermit) -> Result<Profile> {
+    let url = format!("{}/session/minecraft/hasJoined", session_server.trim_end_matches('/'));
+    let (name, hash) = (name.to_string(), hash.to_string());
+    let (status, v) = tokio::task::spawn_blocking(move || -> Result<(u16, serde_json::Value)> {
+        let _permit = permit; // The blocking request can outlive the login timeout.
+        let resp = ureq::get(&url)
+            .query("username", &name)
+            .query("serverId", &hash)
+            .timeout(std::time::Duration::from_secs(8))
+            .call()
+            .map_err(Box::new)?;
+        let status = resp.status();
+        Ok((status, if status == 200 { resp.into_json()? } else { serde_json::Value::Null }))
+    })
+    .await??;
+    if status != 200 {
+        bail!("the session server didn't recognise this login (status {status})");
+    }
+    let id = v["id"].as_str().and_then(super::codec::parse_uuid).context("session server sent no id")?;
+    let properties = v["properties"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            Some(Property {
+                name: p["name"].as_str()?.to_string(),
+                value: p["value"].as_str()?.to_string(),
+                signature: p["signature"].as_str().map(str::to_string),
+            })
+        })
+        .collect();
+    Ok(Profile { id, name: v["name"].as_str().unwrap_or_default().to_string(), properties })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_hashes() {
+        // Independent signed SHA-1 vectors cover positive, negative and unpadded leading digits.
+        let h = |s: &str| server_hash(s, &[], &[]);
+        assert_eq!(h("fixture/0"), "-271bb05f1ca816430182a5eec22693dc08589b81");
+        assert_eq!(h("fixture/2"), "190858af3752d9763502b7ebaf3346cf0e140bd6");
+        assert_eq!(h("fixture/35"), "fdfe608b648f2e814a62ab7d6b3032f05bb1f9c");
+    }
+
+    #[test]
+    fn cfb8_matches_nist() {
+        // NIST SP 800-38A, CFB8-AES128.Encrypt; the protocol uses key = IV, so build the cipher by hand
+        let key: [u8; 16] = hex("2b7e151628aed2a6abf7158809cf4f3c").try_into().unwrap();
+        let iv: [u8; 16] = hex("000102030405060708090a0b0c0d0e0f").try_into().unwrap();
+        let mut c = Cfb8 { aes: Aes128::new(&key.into()), shift: iv };
+        let mut data = hex("6bc1bee22e409f96e93d7e117393172aae2d");
+        c.encrypt(&mut data);
+        assert_eq!(data, hex("3b79424c9c0dd436bace9e0ed4586a4f32b9"));
+        let mut d = Cfb8 { aes: Aes128::new(&key.into()), shift: iv };
+        d.decrypt(&mut data);
+        assert_eq!(data, hex("6bc1bee22e409f96e93d7e117393172aae2d"));
+    }
+
+    fn hex(s: &str) -> Vec<u8> {
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+}

@@ -1,0 +1,118 @@
+//! mcspectate: watch someone's Minecraft world live from a real 26.3 client.
+//!
+//! ```text
+//!   subject's client ── tap ──feed──▶ mcspectate ◀── Minecraft clients (spectators)
+//! ```
+//!
+//! The tap streams the exact packets the real server sends the subject; mcspectate caches the world
+//! and serves it to spectators. Nothing a spectator does ever reaches the subject or the server.
+
+mod access;
+mod config;
+mod control;
+mod feed;
+mod hub;
+mod lobby;
+mod net;
+mod protocol;
+mod session;
+mod space;
+mod terrain;
+mod world;
+
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+#[derive(Parser)]
+#[command(version, about)]
+struct Cli {
+    /// Configuration file (missing = defaults).
+    #[arg(short, long, default_value = "mcspectate.toml", global = true)]
+    config: PathBuf,
+    #[command(subcommand)]
+    command: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run the cam (the default).
+    Run,
+    /// Talk to a running cam: status, pending, approve <player>, deny <player>, revoke <player>, kick <player>, approved.
+    Ctl {
+        #[arg(required = true)]
+        words: Vec<String>,
+    },
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let cfg = config::Config::load(&cli.config)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    match cli.command.unwrap_or(Cmd::Run) {
+        Cmd::Ctl { words } => {
+            println!("{}", runtime.block_on(control::client(&cfg.control_socket(), &words))?);
+            Ok(())
+        }
+        Cmd::Run => {
+            tracing_subscriber::fmt()
+                .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "mcspectate=info".into()))
+                .with_target(false)
+                .init();
+            runtime.block_on(run(cfg))
+        }
+    }
+}
+
+async fn run(cfg: config::Config) -> Result<()> {
+    let admission = Arc::new(tokio::sync::Semaphore::new(32));
+    let listener = tokio::net::TcpListener::bind(&cfg.listen).await?;
+    let hub = Arc::new(hub::Hub::new(&cfg));
+    tracing::info!(
+        "listening on {} ({} mode{}), feed {}",
+        cfg.listen,
+        if cfg.online_mode { "online" } else { "offline" },
+        if cfg.access.require_approval { ", approval required" } else { "" },
+        cfg.feed.addr
+    );
+    if !cfg.online_mode && !listener.local_addr()?.ip().is_loopback() {
+        tracing::warn!("offline mode on a public address: anyone can claim any name, including an admin's");
+    }
+
+    tokio::spawn(feed::run(hub.clone(), cfg.feed));
+    tokio::spawn(hub.clone().ticker());
+    tokio::spawn(lobby::ticker(hub.clone()));
+    let socket = cfg.control_socket.clone().unwrap_or_else(config::default_socket);
+    {
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            if let Err(e) = control::serve(hub, &socket).await {
+                tracing::warn!("control socket: {e:#}");
+            }
+        });
+    }
+
+    static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => {
+                let Ok((stream, _)) = accepted else { continue };
+                let Ok(permit)=admission.clone().try_acquire_owned() else {continue};
+                let (hub, sid) = (hub.clone(), NEXT_SESSION.fetch_add(1, Ordering::Relaxed));
+                tokio::spawn(async move {
+                    if let Err(e) = session::handle(hub, stream, sid,permit).await {
+                        tracing::debug!("session {sid}: {e:#}");
+                    }
+                });
+            }
+            _ = tokio::signal::ctrl_c() => break,
+            _ = terminate.recv() => break,
+        }
+    }
+    tracing::info!("saving terrain and shutting down");
+    hub.save_terrain();
+    Ok(())
+}

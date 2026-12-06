@@ -1,0 +1,21 @@
+diff --git i/lib/plugins/digging.js w/lib/plugins/digging.js
+index 38cc554..938c61b 100644
+--- i/lib/plugins/digging.js
++++ w/lib/plugins/digging.js
+@@ -243,14 +243,14 @@ function inject (bot) {
+     const currentlyHeldItem = bot.heldItem
+     if (currentlyHeldItem) {
+       type = currentlyHeldItem.type
+-      enchantments = currentlyHeldItem.enchants
++      enchantments = Array.isArray(currentlyHeldItem.enchants) ? currentlyHeldItem.enchants : []
+     }
+ 
+     // Append helmet enchantments (because Aqua Affinity actually affects dig speed)
+     const headEquipmentSlot = bot.getEquipmentDestSlot('head')
+     const headEquippedItem = bot.inventory.slots[headEquipmentSlot]
+     if (headEquippedItem) {
+-      const helmetEnchantments = headEquippedItem.enchants
++      const helmetEnchantments = Array.isArray(headEquippedItem.enchants) ? headEquippedItem.enchants : []
+       enchantments = enchantments.concat(helmetEnchantments)
+     }
+ 

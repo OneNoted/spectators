@@ -1,0 +1,924 @@
+//! A spectator after login: configuration, then either the subject's world or the lobby, moving
+//! between them by reconfiguring the client. Nothing a spectator sends goes anywhere else.
+
+use super::{can_watch, Identity};
+use crate::access::Standing;
+use crate::hub::{Hub, Notice, WorldEvent, BOSS_BAR};
+use crate::lobby::{self, island};
+use crate::net::{FrameReader, FrameWriter};
+use crate::protocol::codec::{split_id, Reader};
+use crate::protocol::ids::{config as C, play as P, serverbound::config as SC, serverbound::play as SP, sound};
+use crate::protocol::packets as pk;
+use crate::protocol::{Packet, Pkt, Text};
+use crate::space::{Input, PlayerEvent, PlayerSpace};
+use crate::world::{health_bar, Pose, Registries, Subject, World};
+use anyhow::Result;
+use bytes::Bytes;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::{broadcast, mpsc};
+
+/// Chunks sent per streaming tick (4 ticks a second).
+const CHUNKS_PER_TICK: usize = 48;
+/// How long the client gets to apply fresh chunks' light before their updates follow.
+const SETTLE: Duration = Duration::from_millis(600);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Place {
+    Nowhere,
+    Lobby,
+    World,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Camera {
+    Me,
+    Subject,
+    Entity(i32),
+}
+
+/// A spectator's view of the subject's world.
+pub(super) struct View {
+    pub subject: Subject,
+    events: broadcast::Receiver<WorldEvent>,
+    skip_bundle: bool,
+    pub camera: Camera,
+    loaded: HashSet<(i32, i32)>,
+    center: Option<(i32, i32)>,
+    /// Cached updates for loaded chunks, held back until their neighbours are in: the client
+    /// relights a changed block itself, but only into chunks it already has.
+    held: HashMap<(i32, i32), Vec<Pkt>>,
+    last_frame: Option<Instant>,
+}
+
+pub(crate) struct Session {
+    pub(super) hub: Arc<Hub>,
+    pub(super) sid: u64,
+    pub(super) who: Identity,
+    pub(super) standing: Standing,
+    out: FrameWriter,
+    playing: bool,
+    pub(super) place: Place,
+    pub(super) view: Option<View>,
+    pub(super) pose: Pose,
+    teleport_id: i32,
+    awaiting_config_ack: bool,
+    awaiting_finish: bool,
+    to_world: bool,
+    /// Chose the island over the world (/lobby): don't warp them back on our own.
+    pub(super) lingering: bool,
+    pub(super) warp_at: Option<Instant>,
+    registries: Registries,
+    pub(super) inventory_open: bool,
+    inventory_state: i32,
+    pub(super) sidebar: bool,
+    crouching: bool,
+    hint: String,
+    last_heard: Instant,
+    chat_times: std::collections::VecDeque<Instant>,
+    /// The other players where you are: on the island, or watching the world with you.
+    space_events: broadcast::Receiver<PlayerEvent>,
+    /// Where the other watchers see you while you follow someone (your client stops reporting).
+    shown_at: Option<Pose>,
+}
+
+async fn next_world_event(view: &mut Option<View>) -> Result<WorldEvent, broadcast::error::RecvError> {
+    match view {
+        Some(v) => v.events.recv().await,
+        None => std::future::pending().await,
+    }
+}
+async fn sleep_until(t: Option<Instant>) {
+    match t {
+        Some(t) => tokio::time::sleep_until(t.into()).await,
+        None => std::future::pending().await,
+    }
+}
+
+impl Session {
+    pub fn new(hub: Arc<Hub>, sid: u64, who: Identity, standing: Standing, out: FrameWriter) -> Self {
+        Session {
+            space_events: hub.lobby.events.subscribe(),
+            shown_at: None,
+            chat_times: Default::default(),
+            hub,
+            sid,
+            who,
+            standing,
+            out,
+            playing: false,
+            place: Place::Nowhere,
+            view: None,
+            pose: lobby::SPAWN,
+            teleport_id: 10,
+            awaiting_config_ack: false,
+            awaiting_finish: false,
+            to_world: false,
+            lingering: false,
+            warp_at: None,
+            registries: Registries::default(),
+            inventory_open: false,
+            inventory_state: 0,
+            sidebar: true,
+            crouching: false,
+            hint: String::new(),
+            last_heard: Instant::now(),
+        }
+    }
+
+    pub(super) async fn send(&mut self, p: &Packet) -> Result<()> {
+        Ok(self.out.send(p).await?)
+    }
+    pub(super) async fn send_all(&mut self, ps: &[Pkt]) -> Result<()> {
+        for p in ps {
+            self.out.send(p).await?;
+        }
+        Ok(())
+    }
+    pub(super) async fn say(&mut self, t: Text) -> Result<()> {
+        self.send(&pk::system_chat(&t)).await
+    }
+    pub(super) async fn hint_now(&mut self, t: Text) -> Result<()> {
+        self.hint = t.plain();
+        self.send(&pk::action_bar(&t)).await
+    }
+    async fn kick(&mut self, why: Text) -> Result<()> {
+        let p = if self.playing { pk::disconnect(&why) } else { pk::disconnect_config(&why) };
+        self.send(&p).await?;
+        self.out.flush().await?;
+        Ok(())
+    }
+    pub(super) fn subject_name(&self) -> String {
+        self.view.as_ref().map_or_else(|| self.hub.subject_name(), |v| v.subject.username.clone())
+    }
+
+    pub async fn run(mut self, mut rd: FrameReader) -> Result<()> {
+        let (tx, mut client) = mpsc::channel::<Bytes>(512);
+        let reader = tokio::spawn(async move {
+            while let Ok(p) = rd.read().await {
+                if tx.send(p).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let result = self.event_loop(&mut client).await;
+        reader.abort();
+        result
+    }
+
+    async fn event_loop(&mut self, client: &mut mpsc::Receiver<Bytes>) -> Result<()> {
+        let mut notices = self.hub.notice_tx.subscribe();
+        let mut tick = tokio::time::interval(Duration::from_millis(250));
+        let mut ticks: u64 = 0;
+        self.configure().await?;
+        self.out.flush().await?;
+        loop {
+            tokio::select! {
+                p = client.recv() => {
+                    let Some(p) = p else { return Ok(()) };
+                    self.last_heard = Instant::now();
+                    if !self.on_client(p).await? {
+                        return Ok(());
+                    }
+                }
+                e = next_world_event(&mut self.view) => self.on_world_event(e).await?,
+                n = notices.recv() => match n {
+                    Ok(n) => if !self.on_notice(n).await? { return Ok(()) },
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                },
+                e = self.space_events.recv() => if let Ok(PlayerEvent { from, packet }) = e {
+                    if self.place != Place::Nowhere && self.playing && from != self.sid {
+                        self.on_space_event(packet).await?;
+                    }
+                },
+                _ = sleep_until(self.warp_at) => {
+                    self.warp_at = None;
+                    self.warp().await?;
+                }
+                _ = tick.tick() => {
+                    ticks += 1;
+                    if self.last_heard.elapsed() > Duration::from_secs(60) {
+                        anyhow::bail!("timed out");
+                    }
+                    if ticks.is_multiple_of(40) {
+                        let p = if self.playing { pk::keep_alive(ticks as i64) } else { pk::keep_alive_config(ticks as i64) };
+                        self.send(&p).await?;
+                    }
+                    if self.place == Place::World {
+                        self.stream_terrain().await?;
+                        self.show_follower();
+                    }
+                    if ticks.is_multiple_of(8) {
+                        self.refresh_hint().await?;
+                    }
+                }
+            }
+            self.out.flush().await?;
+        }
+    }
+
+    // ------------------------------------------------------------ configuration & moving around
+
+    /// The client is configuring: send the registries for wherever it's headed.
+    pub(super) async fn configure(&mut self) -> Result<()> {
+        self.leave_place();
+        self.playing = false;
+        let world = {
+            let w = self.hub.world.state();
+            (w.ready && can_watch(self.standing) && !self.lingering).then(|| w.config.clone())
+        };
+        let saved = || self.hub.saved.lock().unwrap().as_ref().map(|s| s.config.iter().cloned().map(Packet::new).collect::<Vec<_>>());
+        let (config, to_world) = match world {
+            Some(c) => (c, true),
+            None => (saved().unwrap_or_default(), false),
+        };
+        if config.is_empty() {
+            return self.kick(Text::new("There's nothing to watch yet: the cam hasn't seen a world so far.").color("yellow")).await;
+        }
+        self.registries = Registries::parse(&config);
+        self.to_world = to_world;
+        for p in config.iter().filter(|p| p.id() != C::FINISH_CONFIGURATION) {
+            self.send(p).await?;
+        }
+        self.send(&pk::finish_configuration()).await?;
+        self.awaiting_finish = true;
+        Ok(())
+    }
+    /// Leave the current world by reconfiguring the client.
+    pub(super) async fn warp(&mut self) -> Result<()> {
+        if !self.playing || self.awaiting_config_ack {
+            return Ok(());
+        }
+        self.leave_place();
+        self.send(&pk::start_configuration()).await?;
+        self.awaiting_config_ack = true;
+        Ok(())
+    }
+    fn leave_place(&mut self) {
+        if let Some(space) = self.space() {
+            space.leave(self.sid);
+        }
+        self.place = Place::Nowhere;
+        self.shown_at = None;
+        self.view = None;
+        self.inventory_open = false;
+        self.crouching = false;
+    }
+    async fn configured(&mut self) -> Result<()> {
+        self.playing = true;
+        self.awaiting_finish = false;
+        if self.to_world && self.enter_world().await? {
+            return Ok(());
+        }
+        self.enter_lobby().await
+    }
+
+    async fn enter_world(&mut self) -> Result<bool> {
+        let Some(join) = self.hub.join_world(self.who.clone()).await else { return Ok(false) };
+        let started = Instant::now();
+        let n = join.snapshot.len();
+        self.send_all(&join.snapshot).await?;
+        let pose = self.hub.world.state().pose.unwrap_or_default();
+        self.pose = pose.behind();
+        self.view = Some(View {
+            subject: join.subject,
+            events: join.events,
+            skip_bundle: join.in_bundle,
+            camera: Camera::Me,
+            loaded: HashSet::new(),
+            center: None,
+            held: HashMap::new(),
+            last_frame: None,
+        });
+        self.place = Place::World;
+        let welcome = self.world_welcome();
+        self.send_all(&welcome).await?;
+        if self.sidebar {
+            let lines = self.sidebar_packets(true);
+            self.send_all(&lines).await?;
+        }
+        let (others, events) = self.hub.watchers.enter(self.sid, &self.who, self.pose);
+        self.space_events = events;
+        self.send_all(&others).await?;
+        self.stream_terrain().await?;
+        tracing::info!("{} is watching ({n} packets in {} ms)", self.who.name, started.elapsed().as_millis());
+        Ok(true)
+    }
+
+    /// The players around you: watchers in the world, the island crowd, or (until someone
+    /// lets you in) the waiting room.
+    fn space(&self) -> Option<&PlayerSpace> {
+        match self.place {
+            Place::World => Some(&self.hub.watchers),
+            Place::Lobby if can_watch(self.standing) => Some(&self.hub.lobby),
+            Place::Lobby => Some(&self.hub.waiting),
+            Place::Nowhere => None,
+        }
+    }
+    fn input(&self, input: Input) {
+        if let Some(space) = self.space() {
+            space.input(self.sid, input);
+        }
+    }
+    async fn on_space_event(&mut self, packet: Pkt) -> Result<()> {
+        let lost = self
+            .view
+            .as_ref()
+            .is_some_and(|v| matches!(v.camera, Camera::Entity(e) if packet.id() == P::REMOVE_ENTITIES && removes(&packet, e)));
+        self.send(&packet).await?;
+        if lost {
+            self.set_camera(Camera::Me).await?;
+            self.hint_now(Text::new("they left").color("gray")).await?;
+        }
+        Ok(())
+    }
+    /// While you follow the subject, the other watchers see your head just behind them.
+    fn show_follower(&mut self) {
+        if self.view.as_ref().is_none_or(|v| v.camera != Camera::Subject) {
+            return;
+        }
+        let Some(at) = self.hub.world.state().pose.map(|p| p.behind()) else { return };
+        let moved = self
+            .shown_at
+            .is_none_or(|s| (s.x - at.x).abs() + (s.y - at.y).abs() + (s.z - at.z).abs() > 0.05 || (s.yaw - at.yaw).abs() > 2.0);
+        if moved {
+            self.shown_at = Some(at);
+            self.input(Input::Move(at));
+        }
+    }
+
+    async fn enter_lobby(&mut self) -> Result<()> {
+        let commands = self.command_tree(Place::Lobby);
+        let back = self.lingering && self.hub.world_ready();
+        let Some(scene) = lobby::scene(&self.hub, &self.who, &self.registries, commands, back) else {
+            return self.kick(Text::new("The lobby isn't available right now.").color("yellow")).await;
+        };
+        self.send_all(&scene).await?;
+        self.pose = lobby::SPAWN;
+        self.place = Place::Lobby;
+        let space = self.space().expect("in the lobby");
+        let (others, events) = space.enter(self.sid, &self.who, self.pose);
+        self.space_events = events;
+        self.send_all(&others).await?;
+        let subject = self.hub.subject_name();
+        let line = match self.standing {
+            Standing::Pending => {
+                self.hub.request_access(&self.who.name);
+                Text::empty()
+                    .then(Text::new("Hi! ").color("white"))
+                    .then(Text::new("Someone needs to let you in. Hang out until then.").color("gray"))
+            }
+            _ if back => {
+                Text::empty().then(Text::new("Stay as long as you like.  ").color("gray")).then(super::commands::back_button(&subject))
+            }
+            _ if self.hub.world_ready() => Text::new("Warping you in…").color("gray"),
+            _ => Text::empty()
+                .then(Text::new(subject).color("white"))
+                .then(Text::new(" is offline. You'll join them as soon as they're back.").color("gray")),
+        };
+        self.say(line).await?;
+        if self.standing == Standing::Admin {
+            self.show_pending().await?;
+        }
+        if can_watch(self.standing) && self.hub.world_ready() && !self.lingering {
+            self.warp_at = Some(Instant::now() + Duration::from_millis(800));
+        }
+        Ok(())
+    }
+
+    /// Walking into the portal: off to the subject, if they're around and you're allowed.
+    async fn enter_portal(&mut self) -> Result<()> {
+        let why = if self.standing == Standing::Pending {
+            Some(Text::new("someone has to let you in first").color("gray"))
+        } else if !self.hub.world_ready() {
+            Some(Text::new(format!("{} is offline", self.hub.subject_name())).color("gray"))
+        } else {
+            None
+        };
+        let Some(why) = why else {
+            self.lingering = false;
+            self.warp_at = Some(Instant::now() + Duration::from_millis(400));
+            return Ok(());
+        };
+        // bounce back out onto the plaza, facing the middle
+        let out = Pose {
+            x: f64::from(island::PORTAL_X) + 2.5,
+            y: f64::from(island::FLOOR) + 1.0,
+            z: 0.0,
+            yaw: -90.0,
+            pitch: 0.0,
+            on_ground: true,
+        };
+        self.go_to(out).await?;
+        self.input(Input::Move(out));
+        self.send(&out.sound(sound::ENDERMAN_TELEPORT, 0.5, 1.2)).await?;
+        self.hint_now(why).await
+    }
+
+    fn world_welcome(&self) -> Vec<Pkt> {
+        let (name, uuid, status) = {
+            let w = self.hub.world.state();
+            let s = w.subject.clone().expect("world view implies a subject");
+            (s.username, s.uuid, w.status.clone().unwrap_or_default())
+        };
+        let (progress, color) = health_bar(status.health);
+        let title = Text::empty().then(Text::head(uuid)).then(Text::new(format!(" {name}")).color("white"));
+        vec![
+            pk::boss_add(BOSS_BAR, &title, progress, color),
+            self.command_tree(Place::World),
+            pk::tab_list(
+                &Text::empty().then(Text::new("\n")).then(Text::head(uuid)).then(Text::new(format!(" {name}\n")).color("white")),
+                &Text::new("\n/follow   /free   /here   /inv   /status   /lobby\n").color("dark_gray"),
+            ),
+            pk::titles_animation(6, 30, 14),
+            pk::title(&Text::new(name.clone()).color("white")),
+            pk::subtitle(&Text::new("spectating").color("gray")),
+            self.pose.sound(sound::AMETHYST_CHIME, 0.8, 1.2),
+            pk::system_chat(&super::commands::menu(&name, uuid, self.standing, Place::World)),
+        ]
+    }
+
+    // ------------------------------------------------------------ terrain
+
+    fn viewer_chunk(&self) -> (i32, i32) {
+        match self.view.as_ref().map(|v| v.camera) {
+            Some(Camera::Me) | None => self.pose.chunk(),
+            Some(_) => self.hub.world.state().pose.map_or(self.pose.chunk(), |p| p.chunk()),
+        }
+    }
+
+    /// Load cached terrain around the viewer (nearest first) and unload what's out of range.
+    async fn stream_terrain(&mut self) -> Result<()> {
+        let radius = self.hub.settings.view_distance;
+        let center = self.viewer_chunk();
+        let Some(view) = self.view.as_mut() else { return Ok(()) };
+        let mut out: Vec<Pkt> = Vec::new();
+        if view.center != Some(center) {
+            view.center = Some(center);
+            out.push(pk::chunk_cache_center(center.0, center.1));
+            let View { loaded, held, .. } = view;
+            loaded.retain(|&(x, z)| {
+                let near = (x - center.0).abs() <= radius + 1 && (z - center.1).abs() <= radius + 1;
+                if !near {
+                    out.push(pk::forget_chunk(x, z));
+                    held.remove(&(x, z));
+                }
+                near
+            });
+        }
+        let (frames, ready) = {
+            let mut world = self.hub.world.state();
+            let World { terrain, dimension, .. } = &mut *world;
+            let frames = terrain.next_chunks(dimension, center, radius, &mut view.loaded, CHUNKS_PER_TICK);
+            let settled = frames.is_empty() && view.last_frame.is_none_or(|t| t.elapsed() >= SETTLE);
+            let ready: Vec<_> = if settled {
+                let neighbours = |(x, z): (i32, i32)| (-1..=1).flat_map(move |dx| (-1..=1).map(move |dz| (x + dx, z + dz)));
+                view.held
+                    .keys()
+                    .copied()
+                    .filter(|&c| neighbours(c).all(|(x, z)| view.loaded.contains(&(x, z)) || !terrain.has(dimension, x, z)))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (frames, ready)
+        };
+        for p in &out {
+            self.out.send(p).await?;
+        }
+        if !frames.is_empty() {
+            view.last_frame = Some(Instant::now());
+        }
+        for (pos, frame, patches) in frames {
+            self.out.send_framed(&frame).await?;
+            if !patches.is_empty() {
+                view.held.insert(pos, patches);
+            }
+        }
+        for pos in ready {
+            if let Some(patches) = view.held.remove(&pos) {
+                for p in &patches {
+                    self.out.send(p).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn reload_chunk(&mut self, x: i32, z: i32) -> Result<()> {
+        let radius = self.hub.settings.view_distance;
+        let Some(view) = self.view.as_mut() else { return Ok(()) };
+        let Some(c) = view.center else { return Ok(()) };
+        if (x - c.0).abs() > radius || (z - c.1).abs() > radius {
+            return Ok(());
+        }
+        let chunk = {
+            let mut w = self.hub.world.state();
+            let World { terrain, dimension, .. } = &mut *w;
+            terrain.get(dimension, x, z).map(|c| (c.frame.clone(), c.patches.clone()))
+        };
+        if let Some((frame, patches)) = chunk {
+            view.loaded.insert((x, z));
+            view.held.remove(&(x, z)); // a fresh base from the server, lit by it
+            self.out.send_framed(&frame).await?;
+            self.send_all(&patches).await?;
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ events
+
+    async fn on_world_event(&mut self, e: Result<WorldEvent, broadcast::error::RecvError>) -> Result<()> {
+        match e {
+            Ok(WorldEvent::Packet(p)) => {
+                let Some(view) = self.view.as_mut() else { return Ok(()) };
+                if view.skip_bundle {
+                    view.skip_bundle = p.id() != P::BUNDLE_DELIMITER;
+                    return Ok(());
+                }
+                let lost_camera = matches!(view.camera, Camera::Entity(e) if p.id() == P::REMOVE_ENTITIES && removes(&p, e));
+                self.send(&p).await?;
+                if lost_camera {
+                    self.view.as_mut().expect("checked above").camera = Camera::Me;
+                    self.send(&pk::set_camera(self.who.entity_id)).await?;
+                    self.hint_now(Text::new("it's gone").color("gray")).await?;
+                }
+            }
+            Ok(WorldEvent::Chunk(x, z)) => self.reload_chunk(x, z).await?,
+            Ok(WorldEvent::Patch(x, z, p)) => {
+                let Some(view) = self.view.as_mut() else { return Ok(()) };
+                if let Some(held) = view.held.get_mut(&(x, z)) {
+                    held.push(p); // keep the order
+                } else if view.loaded.contains(&(x, z)) {
+                    self.send(&p).await?;
+                }
+            }
+            Ok(WorldEvent::Respawned { dimension_changed }) => {
+                if let Some(v) = self.view.as_mut().filter(|_| dimension_changed) {
+                    v.loaded.clear();
+                    v.held.clear();
+                    v.center = None;
+                    v.camera = Camera::Me;
+                    // the client dropped every entity, the other watchers too
+                    let others = self.hub.watchers.others(self.sid);
+                    self.send_all(&others).await?;
+                }
+            }
+            Ok(WorldEvent::Relocate(pose)) => {
+                self.go_to(pose.behind()).await?;
+                self.send(&pk::chunks_load_start()).await?;
+                if let Some(v) = self.view.as_ref().filter(|v| v.camera == Camera::Subject) {
+                    let id = v.subject.entity_id;
+                    self.send(&pk::set_camera(id)).await?;
+                }
+            }
+            Ok(WorldEvent::Inventory) => {
+                if self.inventory_open {
+                    self.send_inventory().await?;
+                }
+            }
+            Ok(WorldEvent::Status) => {
+                if self.sidebar {
+                    let lines = self.sidebar_packets(false);
+                    self.send_all(&lines).await?;
+                }
+            }
+            Err(broadcast::error::RecvError::Lagged(n)) => {
+                tracing::info!("{} fell {n} events behind; re-syncing", self.who.name);
+                self.warp().await?;
+            }
+            Err(broadcast::error::RecvError::Closed) => self.view = None,
+        }
+        Ok(())
+    }
+
+    /// Returns false when the session should end.
+    async fn on_notice(&mut self, n: Notice) -> Result<bool> {
+        match n {
+            Notice::Chat(packet) if self.playing && can_watch(self.standing) => self.send(&packet).await?,
+            Notice::WorldReady if self.place == Place::Lobby && can_watch(self.standing) => {
+                let name = self.hub.subject_name();
+                self.send_all(&[
+                    pk::titles_animation(5, 30, 10),
+                    pk::title(&Text::new(name).color("white")),
+                    pk::subtitle(&Text::new("is back").color("aqua")),
+                    self.pose.sound(sound::LEVELUP, 0.7, 1.3),
+                ])
+                .await?;
+                if self.lingering {
+                    let back = super::commands::back_button(&self.hub.subject_name());
+                    self.say(back).await?;
+                } else {
+                    self.warp_at = Some(Instant::now() + Duration::from_millis(1600));
+                }
+            }
+            Notice::WorldGone if self.place == Place::World => {
+                let name = self.subject_name();
+                self.view = None;
+                self.send_all(&[
+                    pk::set_camera(self.who.entity_id),
+                    pk::titles_animation(5, 30, 10),
+                    pk::title(&Text::new(name).color("white")),
+                    pk::subtitle(&Text::new("went offline").color("gray")),
+                    self.pose.sound(sound::BEACON_DEACTIVATE, 0.7, 1.0),
+                ])
+                .await?;
+                self.warp_at = Some(Instant::now() + Duration::from_millis(1600));
+            }
+            Notice::AccessRequest { name } if self.standing == Standing::Admin && self.playing => {
+                let prompt = super::commands::access_prompt(&name);
+                self.say(prompt).await?;
+                self.send(&self.pose.sound(sound::ORB_PICKUP, 0.6, 1.4)).await?;
+            }
+            Notice::Decision { name, approved } if name.eq_ignore_ascii_case(&self.who.name) => {
+                if !approved {
+                    self.kick(Text::new("Not this time, sorry!").color("yellow")).await?;
+                    return Ok(false);
+                }
+                let move_lobby = self.place == Place::Lobby && self.standing == Standing::Pending;
+                if move_lobby {
+                    self.leave_place();
+                }
+                self.standing = Standing::Approved;
+                let cmds = self.command_tree(self.place);
+                self.send_all(&[
+                    cmds,
+                    pk::titles_animation(5, 30, 10),
+                    pk::title(&Text::new("You're in").color("white")),
+                    pk::subtitle(&Text::new("enjoy the show").color("aqua")),
+                ])
+                .await?;
+                self.send(&self.pose.sound(sound::LEVELUP, 0.7, 1.3)).await?;
+                if move_lobby || self.hub.world_ready() {
+                    self.warp_at = Some(Instant::now() + Duration::from_millis(1500));
+                }
+            }
+            Notice::Decision { name, approved } if self.standing == Standing::Admin && self.playing => {
+                let verb = if approved { "is in" } else { "was turned away" };
+                self.say(Text::empty().then(Text::new(name).color("white")).then(Text::new(format!(" {verb}")).color("gray"))).await?;
+            }
+            Notice::Kick { name, reason } if name.eq_ignore_ascii_case(&self.who.name) && self.standing != Standing::Admin => {
+                self.kick(Text::new(reason).color("yellow")).await?;
+                return Ok(false);
+            }
+            _ => {}
+        }
+        Ok(true)
+    }
+
+    /// Returns false when the session should end.
+    async fn on_client(&mut self, packet: Bytes) -> Result<bool> {
+        let Some((id, body)) = split_id(&packet) else { return Ok(true) };
+        let mut r = Reader::new(body);
+        if !self.playing {
+            if id == SC::FINISH_CONFIGURATION && self.awaiting_finish {
+                self.configured().await?;
+            }
+            return Ok(true);
+        }
+        match id {
+            SP::CONFIGURATION_ACKNOWLEDGED if self.awaiting_config_ack => {
+                self.awaiting_config_ack = false;
+                self.configure().await?;
+            }
+            SP::CHAT_COMMAND | SP::CHAT_COMMAND_SIGNED => {
+                let cmd = r.string().unwrap_or_default();
+                self.command(cmd.trim()).await?;
+            }
+            SP::COMMAND_SUGGESTION => {
+                if let (Ok(id), Ok(text)) = (r.varint(), r.string()) {
+                    self.suggest(id, &text).await?;
+                }
+            }
+            SP::CHAT => self.chat(r.string().unwrap_or_default()),
+            SP::MOVE_PLAYER_POS | SP::MOVE_PLAYER_POS_ROT | SP::MOVE_PLAYER_ROT => self.on_move(id, &mut r).await?,
+            SP::PLAYER_INPUT => {
+                let sneaking = r.u8().unwrap_or(0) & 0x20 != 0;
+                self.on_sneak(sneaking).await?;
+            }
+            SP::PUNCH if self.place == Place::Lobby => self.input(Input::Swing),
+            SP::ATTACK => {
+                if let Ok(target) = r.varint() {
+                    match self.place {
+                        Place::Lobby => self.input(Input::Attack(target)),
+                        Place::World => self.watch_entity(target).await?,
+                        Place::Nowhere => {}
+                    }
+                }
+            }
+            SP::TELEPORT_TO_ENTITY => {
+                if let Ok(u) = r.uuid() {
+                    self.teleport_to_player(u).await?;
+                }
+            }
+            SP::CONTAINER_CLICK if self.inventory_open => self.send_inventory().await?, // view only: undo the client's guess
+            SP::CONTAINER_CLOSE => self.inventory_open = false,
+            _ => {}
+        }
+        Ok(true)
+    }
+
+    async fn on_move(&mut self, id: i32, r: &mut Reader<'_>) -> Result<()> {
+        if id != SP::MOVE_PLAYER_ROT {
+            let (Ok(x), Ok(y), Ok(z)) = (r.f64(), r.f64(), r.f64()) else { return Ok(()) };
+            (self.pose.x, self.pose.y, self.pose.z) = (x, y, z);
+        }
+        if id != SP::MOVE_PLAYER_POS {
+            let (Ok(yaw), Ok(pitch)) = (r.f32(), r.f32()) else { return Ok(()) };
+            (self.pose.yaw, self.pose.pitch) = (yaw, pitch);
+        }
+        self.pose.on_ground = r.u8().is_ok_and(|f| f & 1 != 0);
+        match self.place {
+            Place::World if self.view.as_ref().is_some_and(|v| v.camera == Camera::Me) => {
+                self.input(Input::Move(self.pose));
+                return Ok(());
+            }
+            Place::Lobby => {}
+            _ => return Ok(()),
+        }
+        if self.pose.y < island::VOID {
+            self.pose = lobby::SPAWN;
+            self.go_to(lobby::SPAWN).await?;
+            self.send(&self.pose.sound(sound::MIRROR_MOVE, 0.6, 1.2)).await?;
+            self.hint_now(Text::new("whoops").color("gray")).await?;
+        }
+        self.input(Input::Move(self.pose));
+        if island::in_portal(self.pose.x, self.pose.y, self.pose.z) && self.warp_at.is_none() {
+            self.enter_portal().await?;
+        }
+        Ok(())
+    }
+
+    async fn on_sneak(&mut self, sneaking: bool) -> Result<()> {
+        if self.place == Place::Lobby && sneaking != self.crouching {
+            self.crouching = sneaking;
+            self.input(Input::Crouch(sneaking));
+        }
+        if sneaking && self.view.as_ref().is_some_and(|v| v.camera != Camera::Me) {
+            self.release_camera().await?;
+        }
+        Ok(())
+    }
+
+    fn chat(&mut self, msg: String) {
+        let msg: String = msg.chars().filter(|c| !c.is_control()).take(256).collect();
+        if msg.trim().is_empty() || !self.playing {
+            return;
+        }
+        let now = Instant::now();
+        self.chat_times.retain(|t| now.duration_since(*t) < Duration::from_secs(5));
+        if self.chat_times.len() >= 3 {
+            return;
+        }
+        self.chat_times.push_back(now);
+        let line = Text::empty()
+            .then(Text::new(self.who.name.clone()).color("aqua"))
+            .then(Text::new(": ").color("dark_gray"))
+            .then(Text::new(msg).color("gray"))
+            .on_hover(Text::new("spectator chat: only spectators see this").color("gray"));
+        let packet = pk::system_chat(&line);
+        if can_watch(self.standing) {
+            let _ = self.hub.notice_tx.send(Notice::Chat(packet));
+        } else if self.place == Place::Lobby {
+            self.hub.waiting.emit(0, packet);
+        }
+    }
+
+    // ------------------------------------------------------------ camera & movement
+
+    pub(super) async fn go_to(&mut self, p: Pose) -> Result<()> {
+        self.teleport_id += 1;
+        self.pose = p;
+        self.send(&pk::player_position(self.teleport_id, p.x, p.y, p.z, p.yaw, p.pitch)).await
+    }
+    pub(super) async fn go_to_subject(&mut self) -> Result<()> {
+        let pose = self.hub.world.state().pose;
+        if let Some(p) = pose {
+            self.go_to(p.behind()).await?;
+        }
+        Ok(())
+    }
+    pub(super) async fn set_camera(&mut self, camera: Camera) -> Result<()> {
+        let id = match camera {
+            Camera::Me => self.who.entity_id,
+            Camera::Subject => self.view.as_ref().map_or(-1, |v| v.subject.entity_id),
+            Camera::Entity(e) => e,
+        };
+        if let Some(v) = self.view.as_mut() {
+            v.camera = camera;
+        }
+        self.hint.clear();
+        self.send(&pk::set_camera(id)).await?;
+        self.refresh_hint().await
+    }
+    pub(super) async fn release_camera(&mut self) -> Result<()> {
+        let was = self.view.as_ref().map_or(Camera::Me, |v| v.camera);
+        self.set_camera(Camera::Me).await?;
+        match was {
+            Camera::Subject => self.go_to_subject().await?,
+            Camera::Entity(e) => {
+                if let Some((p, _)) = self.hub.positions().await.and_then(|s| s.entities.get(&e).copied()) {
+                    self.go_to(Pose { y: p.y + 1.5, pitch: 20.0, ..p }).await?;
+                }
+            }
+            Camera::Me => {}
+        }
+        self.hint_now(Text::new("free camera").color("gray")).await
+    }
+    async fn watch_entity(&mut self, target: i32) -> Result<()> {
+        let Some(v) = self.view.as_ref() else { return Ok(()) };
+        let camera = if target == v.subject.entity_id { Camera::Subject } else { Camera::Entity(target) };
+        self.set_camera(camera).await
+    }
+    async fn teleport_to_player(&mut self, uuid: u128) -> Result<()> {
+        let Some(v) = self.view.as_ref() else { return Ok(()) };
+        if v.subject.uuid == uuid {
+            return self.go_to_subject().await;
+        }
+        let found = self.hub.positions().await.and_then(|s| s.by_uuid.get(&uuid).and_then(|id| s.entities.get(id)).map(|(p, _)| *p));
+        match found {
+            Some(p) => self.go_to(Pose { y: p.y + 1.0, pitch: 10.0, ..p }).await,
+            None => {
+                let name = self.subject_name();
+                self.hint_now(Text::new(format!("too far from {name} to see")).color("gray")).await
+            }
+        }
+    }
+
+    /// The quiet action-bar line for what you're doing.
+    async fn refresh_hint(&mut self) -> Result<()> {
+        if !self.playing {
+            return Ok(());
+        }
+        let line = match (self.place, &self.view) {
+            (Place::Lobby, _) if self.standing == Standing::Pending => Some(Text::new("waiting for someone to let you in").color("gray")),
+            (Place::World, Some(v)) => match v.camera {
+                Camera::Subject => Some(
+                    Text::empty()
+                        .then(Text::new("following ").color("gray"))
+                        .then(Text::new(v.subject.username.clone()).color("white"))
+                        .then(Text::new("  ·  sneak to stop").color("dark_gray")),
+                ),
+                Camera::Entity(_) => {
+                    Some(Text::empty().then(Text::new("watching").color("gray")).then(Text::new("  ·  sneak to stop").color("dark_gray")))
+                }
+                Camera::Me => {
+                    let subject = self.hub.world.state().pose;
+                    let radius = f64::from(self.hub.settings.view_distance * 16);
+                    let far = subject.is_some_and(|s| (self.pose.x - s.x).hypot(self.pose.z - s.z) > radius);
+                    far.then(|| {
+                        Text::empty()
+                            .then(Text::new(format!("far from {}", v.subject.username)).color("gray"))
+                            .then(Text::new("  ·  /here").color("dark_gray"))
+                    })
+                }
+            },
+            _ => None,
+        };
+        match line {
+            Some(t) => {
+                self.hint = t.plain();
+                self.send(&pk::action_bar(&t)).await?;
+            }
+            None if !self.hint.is_empty() => {
+                self.hint.clear();
+                self.send(&pk::action_bar(&Text::new(""))).await?;
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ inventory
+
+    pub(super) async fn open_inventory(&mut self) -> Result<()> {
+        let Some(v) = self.view.as_ref() else { return Ok(()) };
+        let title = Text::empty().then(Text::head(v.subject.uuid)).then(Text::new(format!(" {}", v.subject.username)).color("dark_gray"));
+        self.send(&pk::open_screen(1, crate::protocol::ids::MENU_GENERIC_9X5, &title)).await?;
+        self.inventory_open = true;
+        self.send_inventory().await
+    }
+    /// The subject's inventory as a read-only chest: armor + off hand on top, then main, then hotbar.
+    async fn send_inventory(&mut self) -> Result<()> {
+        let inv = self.hub.world.state().inventory.clone().unwrap_or_default();
+        let empty = Bytes::from_static(&[0]);
+        let slot = |i: usize| inv.get(i).cloned().unwrap_or_else(|| empty.clone());
+        let mut view = vec![empty.clone(); 45];
+        for (to, from) in [(0, 5), (1, 6), (2, 7), (3, 8), (8, 45)] {
+            view[to] = slot(from);
+        }
+        for (i, item) in view.iter_mut().enumerate().skip(9) {
+            *item = slot(i);
+        }
+        self.inventory_state = (self.inventory_state + 1) & 0x7fff;
+        self.send(&pk::container_content(1, self.inventory_state, &view)).await
+    }
+}
+
+fn removes(p: &Pkt, target: i32) -> bool {
+    let mut r = Reader::new(p.body());
+    let n = r.varint().unwrap_or(0);
+    (0..n.max(0)).any(|_| r.varint() == Ok(target))
+}

@@ -1,0 +1,33 @@
+{
+  "name": "spectators",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A Minecraft 26.3 survival bot with a live spectator server for vanilla clients.",
+  "license": "MIT",
+  "type": "commonjs",
+  "main": "bot.js",
+  "engines": {
+    "node": ">=26.13.1 <27"
+  },
+  "scripts": {
+    "start": "node bot.js",
+    "setup": "bash scripts/setup-deps.sh",
+    "check": "node scripts/check.js",
+    "lint": "eslint . --max-warnings 0",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "minecraft-data": "3.119.0",
+    "minecraft-protocol": "1.68.0",
+    "mineflayer": "4.39.0",
+    "mineflayer-pathfinder": "^2.4.5",
+    "prismarine-chunk": "1.41.0",
+    "prismarine-physics": "1.11.1",
+    "vec3": "0.1.10"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0"
+  }
+}

@@ -1,0 +1,29 @@
+# secrets + credentials
+notify.json
+auth-cache/
+# runtime state / logs / big artefacts
+jobs-resume.json
+farm.json.bak
+spawns.json
+bot.log
+bot.out
+msa.log
+shots/
+node_modules/
+deps/
+*.tgz
+storage.json
+config.json
+owners.json
+farm.json
+*.log
+.env
+.env.*
+jobs-resume.json.tmp
+mise.local.toml
+spectator/tools/vanilla/*.class
+spectator/tools/vanilla/*.jar
+spectator/tools/vanilla/versions/
+spectator/tools/vanilla/libraries/
+spectator/tools/vanilla/reports/
+spectator/tools/vanilla/capture.txt

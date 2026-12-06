@@ -1,0 +1,47 @@
+# mcspectate configuration. Every setting is optional; these are the defaults unless noted.
+
+# Where Minecraft clients connect. Keep it on loopback and put a tunnel in front to share it.
+listen = "127.0.0.1:25566"
+
+# Verify accounts with Mojang (the client must be a real, logged-in Minecraft).
+# Leave this on whenever anyone but you can reach the cam: in offline mode anyone can claim any
+# name, including an admin's.
+online_mode = true
+# Online mode uses Mojang's session service by default.
+
+max_spectators = 16
+# Server-list privacy. Counts remain visible. Set a label to hide the subject name too.
+hide_watcher_names = true
+# public_subject_name = "Spectator cam"
+# How far spectators see, in chunks. They can roam anywhere the subject has been.
+view_distance = 12
+
+# Approvals, the terrain cache and the lobby's registries live here (relative to this file).
+data_dir = "data"
+
+# Unix socket for `mcspectate ctl ...` (default: $XDG_RUNTIME_DIR/mcspectate.sock).
+# Leave control_socket unset to use the current user's runtime directory.
+
+[feed]
+# The tap inside the subject's client (see feeders/).
+addr = "127.0.0.1:25567"
+
+# Optional: (re)install the mineflayer tap through a bot control panel that evaluates JS
+# (`POST /cmd` with a `js <code>` body). Remove this section if you load the tap yourself.
+# [feed.inject]
+# control_panel = "127.0.0.1:3007"
+# script = "feeders/mineflayer.js"
+
+[access]
+# Names or UUIDs. Admins always get in and approve everyone else.
+admins = []
+# New players wait in the lobby until an admin lets them in (in game, or `mcspectate ctl approve <name>`).
+require_approval = false
+
+[terrain]
+# Keep chunks after the subject unloads them, so spectators can roam everywhere it's been.
+keep = true
+# Per dimension; the least recently seen chunks are dropped first.
+max_chunks = 40000
+# Save the cache to disk so it survives restarts.
+persist = true

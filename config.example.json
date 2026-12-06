@@ -1,0 +1,19 @@
+{
+  "server": { "host": "localhost", "port": 25565 },
+  "username": "survival-bot",
+  "auth": "microsoft",
+  "displayName": "",
+  "world": { "base": null, "spawnerCenter": null, "lightCenter": null, "home": null, "caveMinY": -10, "farm": null },
+  "_help": {
+    "server": "Minecraft server host and port. MC_HOST and MC_PORT override these values.",
+    "username": "Microsoft sign-in cache identifier, or the player name for an offline-mode server. Override with MC_USERNAME.",
+    "auth": "microsoft uses device-code sign-in. offline is for servers configured for offline accounts. Override with MC_AUTH.",
+    "displayName": "Optional Discord display label. Empty uses the connected player name. Put the webhook in notify.json.",
+    "world.base": "Optional [x, y, z] block coordinates. Defaults to world spawn, or the first join position when spawn is unavailable.",
+    "world.spawnerCenter": "Optional [x, y, z] search origin. Defaults to the farm centre, then the base.",
+    "world.lightCenter": "Optional [x, y, z] origin for light scans. Defaults to the farm centre, then the base.",
+    "world.home": "Optional [x, y, z] return point for the lighting job. Defaults to the farm approach or the base.",
+    "world.caveMinY": "Lowest cave layer the autopilot lights.",
+    "world.farm": "Optional initial farm layout in farm.example.json format. A saved farm.json takes precedence."
+  }
+}

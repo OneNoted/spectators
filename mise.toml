@@ -1,0 +1,34 @@
+[tools]
+node = "26.13.1"
+rust = { version = "1.96.1", components = "rustfmt,clippy" }
+
+[tasks.setup]
+raw = true
+description = "Install the patched 26.3 stack and build the spectator server"
+run = [
+  "bash scripts/setup-deps.sh",
+  "cargo build --manifest-path spectator/Cargo.toml --release --locked",
+]
+
+[tasks.start]
+description = "Sign in and start the survival bot"
+run = "npm start"
+
+[tasks.spectate]
+description = "Serve the spectator world"
+dir = "spectator"
+run = "./target/release/mcspectate --config mcspectate.toml"
+
+[tasks.lint]
+run = "npm run lint"
+
+[tasks.check]
+description = "Check JavaScript and Rust without starting the bot or spectator"
+run = [
+  "npm run check",
+  "npm run lint",
+  "npm test",
+  "cargo fmt --manifest-path spectator/Cargo.toml --check",
+  "cargo clippy --manifest-path spectator/Cargo.toml --locked --all-targets -- -D warnings",
+  "cargo test --manifest-path spectator/Cargo.toml --locked",
+]
