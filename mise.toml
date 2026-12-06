@@ -24,7 +24,22 @@ run = [
   "cargo test --locked",
   "node --check feeders/mineflayer.js",
   "mise run bot:check",
+  "mise run mod:build",
 ]
+
+[tasks."mod:build"]
+description = "Build and test the Fabric client jar"
+dir = "feeders/fabric"
+tools = { java = "temurin-25" }
+run = "./gradlew build"
+run_windows = ".\\gradlew.bat build"
+
+[tasks."mod:test"]
+description = "Run the Fabric feeder tests"
+dir = "feeders/fabric"
+tools = { java = "temurin-25" }
+run = "./gradlew test"
+run_windows = ".\\gradlew.bat test"
 
 # ---- the bundled bot (bot/): the survival bot we watch with it ----
 

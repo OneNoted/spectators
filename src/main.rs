@@ -95,7 +95,15 @@ async fn run(cfg: config::Config) -> Result<()> {
     }
 
     static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+    #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let terminate = async {
+        #[cfg(unix)]
+        terminate.recv().await;
+        #[cfg(windows)]
+        std::future::pending::<()>().await;
+    };
+    tokio::pin!(terminate);
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -109,7 +117,7 @@ async fn run(cfg: config::Config) -> Result<()> {
                 });
             }
             _ = tokio::signal::ctrl_c() => break,
-            _ = terminate.recv() => break,
+            _ = &mut terminate => break,
         }
     }
     tracing::info!("saving terrain and shutting down");

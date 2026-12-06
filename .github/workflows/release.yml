@@ -1,0 +1,58 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+
+jobs:
+  server:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, asset: spectators-linux-x86_64 }
+          - { os: macos-15, target: aarch64-apple-darwin, asset: spectators-macos-arm64 }
+          - { os: macos-15, target: x86_64-apple-darwin, asset: spectators-macos-x86_64 }
+          - { os: windows-2025, target: x86_64-pc-windows-msvc, asset: spectators-windows-x86_64.exe, extension: .exe }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.96.1 --profile minimal --target ${{ matrix.target }}
+      - run: cargo +1.96.1 build --release --locked --target ${{ matrix.target }}
+      - shell: bash
+        run: cp target/${{ matrix.target }}/release/spectators${{ matrix.extension }} ${{ matrix.asset }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+
+  mod:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - run: ./gradlew build "-PmodVersion=${GITHUB_REF_NAME#v}"
+        working-directory: feeders/fabric
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fabric
+          path: feeders/fabric/build/libs/spectators-fabric-*.jar
+          if-no-files-found: error
+
+  publish:
+    needs: [server, mod]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes dist/*

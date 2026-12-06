@@ -5,15 +5,18 @@ use crate::hub::Hub;
 use anyhow::{Context, Result};
 use std::path::Path;
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+#[cfg(windows)]
+use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
+#[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
 
 pub const HELP: &str = "status | pending | approve <player> | deny <player> | revoke <player> | kick <player> | approved";
 
+#[cfg(unix)]
 pub async fn serve(hub: Arc<Hub>, path: &Path) -> Result<()> {
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path).with_context(|| format!("binding {}", path.display()))?;
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
@@ -27,13 +30,34 @@ pub async fn serve(hub: Arc<Hub>, path: &Path) -> Result<()> {
     }
 }
 
-async fn handle(hub: &Hub, stream: UnixStream) -> Result<()> {
-    let (read, mut write) = stream.into_split();
+#[cfg(windows)]
+pub async fn serve(hub: Arc<Hub>, path: &Path) -> Result<()> {
+    let mut pipe = ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(path)?;
+    loop {
+        pipe.connect().await?;
+        let next = ServerOptions::new().reject_remote_clients(true).create(path)?;
+        let client = std::mem::replace(&mut pipe, next);
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            let _ = handle(&hub, client).await;
+        });
+    }
+}
+
+async fn handle(hub: &Hub, stream: impl AsyncRead + AsyncWrite + Unpin) -> Result<()> {
+    let (read, mut write) = tokio::io::split(stream);
     let mut line = String::new();
-    BufReader::new(read).read_line(&mut line).await?;
+    let mut reader = BufReader::new(read);
+    reader.read_line(&mut line).await?;
     let reply = run(hub, line.trim());
     write.write_all(reply.as_bytes()).await?;
     write.write_all(b"\n").await?;
+    // Keep the Windows pipe alive until the client has consumed its reply.
+    #[cfg(windows)]
+    {
+        line.clear();
+        let _ = reader.read_line(&mut line).await;
+    }
     Ok(())
 }
 
@@ -80,9 +104,12 @@ fn run(hub: &Hub, line: &str) -> String {
 
 /// `spectators ctl ...`: send one command to a running cam and print the answer.
 pub async fn client(path: &Path, words: &[String]) -> Result<String> {
+    #[cfg(unix)]
     let mut s = UnixStream::connect(path).await.with_context(|| format!("is spectators running? (couldn't reach {})", path.display()))?;
+    #[cfg(windows)]
+    let mut s = ClientOptions::new().open(path).with_context(|| format!("couldn't open control pipe {}", path.display()))?;
     s.write_all(format!("{}\n", words.join(" ")).as_bytes()).await?;
     let mut out = String::new();
-    s.read_to_string(&mut out).await?;
+    BufReader::new(s).read_line(&mut out).await?;
     Ok(out.trim_end().to_string())
 }

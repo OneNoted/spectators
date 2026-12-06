@@ -13,19 +13,24 @@ Nothing a spectator does reaches the subject or the real server. It's a read-onl
 
 A **tap** inside the subject's client streams the exact bytes the server sends it, plus a little live state (pose, health, inventory). spectators caches the world from that stream and serves it to everyone watching.
 
-## Quick start
+## Spectate yourself in normal Minecraft
 
-You need [mise](https://mise.jdx.dev) (or Rust 1.96) and a C linker.
+1. Download the **spectators server** for your operating system and the **spectators-fabric** jar from [Releases](https://github.com/OneNoted/spectators/releases).
+2. Install [Fabric Loader](https://fabricmc.net/use/installer/) for **Minecraft Java 26.3**. Put the jar in the `mods` folder of that launcher profile. Fabric Loader and this jar are the only additions the player needs.
+3. Run the server binary on your computer. On macOS or Linux, give the downloaded binary execute permission with `chmod +x` first. From a source checkout, use `mise trust && mise run setup && mise run start`.
+4. Launch your Fabric profile and join your usual **multiplayer** world. A message in your local chat confirms the feeder is enabled. Open vanilla Minecraft on the same computer and join **localhost:25566** to watch. Friends on other computers join your [shared address](#sharing-it). Type `/follow` to ride along or `/inv` to see the inventory.
 
-```bash
-git clone https://github.com/OneNoted/spectators.git && cd spectators
-mise trust && mise run setup     # builds the server
-mise run start                   # serves localhost:25566 and waits for a feed on 127.0.0.1:25567
+The mod listens privately on `127.0.0.1:25567`. The spectator server can start before or after the player. It runs separately so friends can stay in its lobby when you close Minecraft. It learns the lobby registries on the first successful feed.
+
+**What the game server sees.** The mod reads incoming packets after decryption and decompression and samples the player’s local state. All its network output goes to a separate camera connection. It sends and changes zero packets on the game connection, registers no plugin channels or custom payloads, and uses no Fabric networking. Movement, aiming, interaction, game timing and client brand stay under the game’s control. Fabric Loader itself reports its usual Fabric brand. The join notice is drawn directly in the local chat HUD. Spectators can see the terrain, inventory and player chat available to the subject.
+
+To disable the mod for a profile, create `config/spectators.json` in its game directory and restart Minecraft. The default settings are:
+
+```json
+{"enabled": true, "address": "127.0.0.1:25567"}
 ```
 
-Then connect a subject (see [Feeding it](#feeding-it)). In Minecraft Java **26.3**, open **Multiplayer → Add Server**, enter **localhost:25566**, join, and type `/follow`.
-
-The server runs fine before the subject connects. On a fresh install it needs one feed session to learn the world's registries. After that, spectators can wait in the lobby during outages and are warped back in when the feed resumes.
+Set `enabled` to `false` to turn it off. If you change the address, update `[feed].addr` in `spectators.toml` to match. The mod captures multiplayer network connections, including a dedicated server running on your own machine. Singleplayer uses an in-memory connection that skips the packet byte stream.
 
 ## What spectators can do
 
@@ -44,6 +49,7 @@ It also mirrors entities, block changes, sounds, particles, boss bars, scoreboar
 
 | Subject | How |
 | --- | --- |
+| A human player | Install the Fabric jar as described [above](#spectate-yourself-in-normal-minecraft). |
 | A mineflayer bot | Load [`feeders/mineflayer.js`](feeders/mineflayer.js) in the bot: `require('./feeders/mineflayer.js')(bot, { port: 25567 })`. It needs the raw packet recorder from the bundled bot's `bot.js` (`globalThis.rawLog`), because the camera replays everything since login. |
 | The bundled bot | `mise run bot:setup`, then `mise run bot:start`. It loads the tap by itself. See [bot/](bot/README.md). |
 | Anything else | Implement the [feed protocol](#feed-protocol). |
@@ -110,8 +116,15 @@ Packets must be the exact bytes the server sent. mineflayer's protocol library r
 ## Development
 
 ```bash
-mise run check    # cargo fmt --check, clippy -D warnings, tests, plus the feeder and bot checks
+mise trust
+mise run setup       # build the Rust server
+mise run mod:build   # Java 25, Gradle wrapper, tests and a jar in feeders/fabric/build/libs
+mise run mod:test    # Fabric feeder tests
+mise run bot:setup   # install the patched dependencies for the bot checks
+mise run check       # Rust formatting, Clippy, tests, bot checks and the Fabric build
 ```
+
+The [offline multiplayer test](feeders/fabric/TESTING.md) exercises the packaged mod, the camera and a vanilla spectator. The Fabric feeder retains 96 MiB of replay history. After that fills, it keeps configuration, login and recent play packets. A camera connecting much later can miss older chunks or entities until the game server sends them again.
 
 Every packet spectators builds itself is pinned byte for byte by golden tests in `src/protocol/packets.rs`. The expected bytes come from the real 26.3 encoders: a small Java harness runs the server jar's own codecs ([`tools/vanilla/`](tools/vanilla/README.md)).
 
@@ -168,6 +181,7 @@ src/
   access.rs        admins and approvals
   control.rs       the ctl socket
 feeders/
+  fabric/          the client-only Fabric mod for human players
   mineflayer.js    the tap for mineflayer bots
 bot/               the survival bot we built this for (optional)
 ```

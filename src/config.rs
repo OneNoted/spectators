@@ -116,7 +116,13 @@ impl Config {
     }
 }
 
+#[cfg(unix)]
 pub fn default_socket() -> PathBuf {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     dir.join("spectators.sock")
+}
+
+#[cfg(windows)]
+pub fn default_socket() -> PathBuf {
+    PathBuf::from(r"\\.\pipe\spectators")
 }

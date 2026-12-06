@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "net.spectators.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": ["PacketDecoderMixin", "ConnectionAccess", "ClientPacketListenerMixin", "MinecraftMixin", "ChatComponentMixin", "LivingEntityMixin", "GameModeAccess"],
+  "injectors": { "defaultRequire": 1 }
+}

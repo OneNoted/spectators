@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "spectators",
+  "version": "${version}",
+  "name": "Spectators",
+  "description": "Share a read-only view of your multiplayer Minecraft world.",
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": { "client": ["net.spectators.SpectatorsClient"] },
+  "mixins": ["spectators.mixins.json"],
+  "depends": { "minecraft": "26.3", "fabricloader": ">=0.20.1", "java": ">=25" }
+}

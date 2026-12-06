@@ -20,7 +20,7 @@ view_distance = 12
 data_dir = "data"
 
 # Unix socket for `spectators ctl ...` (default: $XDG_RUNTIME_DIR/spectators.sock).
-# Leave control_socket unset to use the current user's runtime directory.
+# Windows uses the local named pipe \\.\pipe\spectators.
 
 [feed]
 # The tap inside the subject's client (see feeders/).
