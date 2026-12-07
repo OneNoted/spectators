@@ -111,7 +111,7 @@ Run `systemctl --user daemon-reload` and `systemctl --user enable --now spectato
 | notify.js | N | Status messages, chat mirror and quoted replies. |
 | autopilot.js | AP | Job selection, supply preemption and cooldowns. |
 
-`spectator.js` loads the spectators tap from `../feeders/mineflayer.js`. Changes to `bot.js`, configuration or shared process helpers take effect on restart.
+`spectator.js` loads the spectators tap from `../feeders/mineflayer.js`. The bot tells it what its current task is, in plain words, and the spectators lobby shows that over the bot's portal. Changes to `bot.js`, configuration or shared process helpers take effect on restart.
 
 ### Jobs and autopilot
 

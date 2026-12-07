@@ -169,7 +169,7 @@ function start() {
       if (fs.existsSync(p)) {
         globalThis.spec?.close?.()
         delete require.cache[p]
-        globalThis.spec = require(p)(bot, { log })
+        globalThis.spec = require(p)(bot, { log, activity })
       }
     } catch (e) {
       log('spectator failed: ' + e.message)
@@ -634,6 +634,21 @@ async function getDiamonds(n = 5) {
   }
   bot.chat(`Got ${n} diamonds!`)
   log('DONE: diamonds', target())
+}
+
+// What the bot is up to, for the spectators lobby: its current task in plain words.
+const DOING = {
+  come: () => 'walking over to a player',
+  goto: () => 'travelling',
+  mine: ([block]) => `mining ${String(block ?? '').replace(/_/g, ' ')}`.trim(),
+  iron: () => 'making an iron pickaxe',
+  diamonds: () => 'looking for diamonds',
+  surface: () => 'heading for the surface'
+}
+function activity() {
+  if (!task) return null
+  const [verb, ...args] = task.name.split(' ')
+  return DOING[verb] ? DOING[verb](args) : task.name
 }
 
 // ---------- commands ----------

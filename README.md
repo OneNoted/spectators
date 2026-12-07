@@ -209,6 +209,8 @@ To the tap: `0x81` with JSON `{req}` asks for a `POSITIONS` reply. Joins use it 
 
 Frame types a side doesn't know are skipped, so a newer tap works with an older server and the other way round. A tap that sends `TIME` sends one whenever the second changes, in the replay and live. Without it everything is dated by when the server heard it, which after a reconnect is the time of the replay. The tap's clock and the server's should agree; they usually run on the same machine.
 
+The mineflayer feeder fills `doing` from its `activity` option, a function the embedding bot supplies: `start(bot, { activity: (bot) => 'mining diamonds' })`. The lobby shows at most 48 characters of it, on one line, to approved spectators only. Without it the label says which dimension the subject is in.
+
 Packets must be the exact bytes the server sent. mineflayer's protocol library rewrites `set_equipment` buffers while parsing them, so the mineflayer feeder puts those bits back.
 
 ## Development
