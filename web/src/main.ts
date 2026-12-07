@@ -750,6 +750,13 @@ async function start(): Promise<void> {
     markers(e) {
       if (world && e.world === world.id && e.dimension === dim) void loadMarkers();
     },
+    resync() {
+      if (!world) return;
+      const [w, d] = [world.id, dim];
+      void api.tiles(w, d).then(({ tiles: refs }) => world?.id === w && dim === d && tiles.update(refs), () => {});
+      void loadMarkers();
+      scheduleStructures();
+    },
   });
   if (!world) return;
   biomes = await api.biomes(world.id).catch(() => []);

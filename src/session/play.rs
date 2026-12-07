@@ -557,6 +557,12 @@ impl Session {
         let Some(view) = self.view.as_mut() else { return Ok(()) };
         let Some(c) = view.center else { return Ok(()) };
         if (x - c.0).abs() > radius || (z - c.1).abs() > radius {
+            // just outside the view: what the client has there is out of date now, so let it go
+            if view.loaded.remove(&(x, z)) {
+                view.held.remove(&(x, z));
+                view.stored.remove(&(x, z));
+                self.send(&pk::forget_chunk(x, z)).await?;
+            }
             return Ok(());
         }
         let chunk = {
@@ -564,12 +570,21 @@ impl Session {
             let World { terrain, dimension, .. } = &mut *w;
             terrain.get(dimension, x, z).map(|c| (c.frame.clone(), c.patches()))
         };
-        if let Some((frame, patches)) = chunk {
-            view.loaded.insert((x, z));
-            view.stored.remove(&(x, z)); // live now
-            view.held.remove(&(x, z)); // a fresh base from the server, lit by it
-            self.out.send_framed(&frame).await?;
-            self.send_all(&patches).await?;
+        match chunk {
+            Some((frame, patches)) => {
+                view.loaded.insert((x, z));
+                view.stored.remove(&(x, z)); // live now
+                view.held.remove(&(x, z)); // a fresh base from the server, lit by it
+                self.out.send_framed(&frame).await?;
+                self.send_all(&patches).await?;
+            }
+            // The subject unloaded it again before we got here: the newest copy is in the archive.
+            None => {
+                view.loaded.remove(&(x, z));
+                view.held.remove(&(x, z));
+                view.stored.remove(&(x, z));
+                view.stored_pending = true;
+            }
         }
         Ok(())
     }

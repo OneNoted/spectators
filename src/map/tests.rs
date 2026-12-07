@@ -149,12 +149,12 @@ fn recovery_visits_recent_regions_and_rebuild_keeps_pins() -> Result<()> {
         params![&*f.world, DIR],
     )?;
     let (m, _) = f.start()?;
-    assert_eq!(m.finish()?.chunks, 1);
+    assert_eq!(m.join()?.chunks, 1);
     drop(m);
     assert_eq!(num(&db, "SELECT count(*) FROM hint"), 1);
     db.execute("UPDATE meta SET value='old' WHERE key='index_version'", [])?;
     let (m, _) = f.start()?;
-    assert_eq!(m.finish()?.chunks, 2);
+    assert_eq!(m.join()?.chunks, 2);
     assert_eq!(num(&db, "SELECT count(*) FROM hint"), 2);
     assert_eq!(num(&db, "SELECT chunks FROM dimension"), 2);
     assert_eq!(num(&db, "SELECT count(*) FROM marker"), 1);
@@ -202,7 +202,10 @@ async fn call(
     body: Value,
 ) -> Result<(StatusCode, axum::http::HeaderMap, Bytes)> {
     let peer: SocketAddr = if local { "127.0.0.1:1" } else { "192.0.2.1:1" }.parse()?;
-    let mut req = Request::builder().method(method).uri(path).header(header::HOST, "map.test");
+    let mut req = Request::builder().method(method).uri(path);
+    if !headers.iter().any(|(k, _)| *k == "host") {
+        req = req.header(header::HOST, "localhost");
+    }
     for &(k, v) in headers {
         req = req.header(k, v);
     }
@@ -302,7 +305,7 @@ async fn read_api_and_marker_auth() -> Result<()> {
         assert_eq!(call(&r, Method::POST, &pins, local, &cross, draft.clone()).await?.0, 403);
         let unsupported: Vec<_> = headers.iter().copied().filter(|(k, _)| *k != "content-type").collect();
         assert_eq!(call(&r, Method::POST, &pins, local, &unsupported, draft.clone()).await?.0, 415);
-        headers.push(("origin", "https://map.test"));
+        headers.push(("origin", "https://localhost"));
         for (k, v) in [("label", json!("")), ("note", json!("n".repeat(401))), ("color", json!("#xyz123")), ("x", json!(-30_000_001))] {
             let mut invalid = draft.clone();
             invalid[k] = v;
@@ -371,7 +374,7 @@ async fn subject_stream_sends_one_offline_position() -> Result<()> {
     let addr = listener.local_addr()?;
     let server = tokio::spawn(http::serve(listener, m.clone(), hub.clone()));
     let mut stream = TcpStream::connect(addr).await?;
-    stream.write_all(b"GET /api/events HTTP/1.1\r\nHost: map.test\r\n\r\n").await?;
+    stream.write_all(b"GET /api/events HTTP/1.1\r\nHost: localhost\r\n\r\n").await?;
     let mut lines = BufReader::new(stream).lines();
     assert!(timeout(Duration::from_millis(300), pose(&mut lines)).await.is_err());
     {
@@ -392,5 +395,196 @@ async fn subject_stream_sends_one_offline_position() -> Result<()> {
     assert!(timeout(Duration::from_millis(550), pose(&mut lines)).await.is_err());
     server.abort();
     m.finish()?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn host_allowlist_covers_reads_streams_assets_and_edits() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.cfg.map.listen = "local.map.test:25568".into();
+    f.cfg.map.allowed_hosts.push("Public.map.test".into());
+    let (m, tx) = f.start()?;
+    f.dimension(&tx)?;
+    m.finish()?;
+    let (m, _tx) = f.start()?;
+    let router = http::router(m.clone(), Arc::new(Hub::new(&f.cfg, None, None)), tokio::sync::watch::channel(None).1);
+    let pins = format!("/api/w/{}/{DIR}/markers", f.world);
+    let peer = ConnectInfo("127.0.0.1:1234".parse::<SocketAddr>()?);
+    for (method, path) in [
+        (Method::GET, "/api/info"),
+        (Method::GET, "/api/events"),
+        (Method::GET, "/"),
+        (Method::GET, "/api/w/a/b/tile/0/0/0"),
+        (Method::POST, &pins),
+    ] {
+        let req = Request::builder().method(method).uri(path).header("host", "foreign.test:25568").extension(peer).body(Body::empty())?;
+        let res = router.clone().oneshot(req).await?;
+        assert_eq!(res.status(), 421, "{path}");
+        let msg: Value = serde_json::from_slice(&to_bytes(res.into_body(), 1024).await?)?;
+        assert!(msg["error"].as_str().unwrap().contains("[map] allowed_hosts"));
+    }
+    let req = Request::builder().uri("/").version(axum::http::Version::HTTP_10).body(Body::empty())?;
+    assert_eq!(router.clone().oneshot(req).await?.status(), 421);
+    let draft = json!({"x":1,"z":2,"label":"pin","color":"#000000","note":""});
+    for (host, can_edit) in
+        [("PUBLIC.map.test:443", false), ("local.map.test", false), ("LocalHost:25568", true), ("127.42.0.2", true), ("[::1]:25568", true)]
+    {
+        let headers = [("host", host), ("content-type", "application/json")];
+        let (s, _, b) = call(&router, Method::GET, "/api/info", true, &headers, Value::Null).await?;
+        assert_eq!(s, 200);
+        assert_eq!(serde_json::from_slice::<Value>(&b)?["can_edit"], can_edit);
+        assert_eq!(call(&router, Method::POST, &pins, true, &headers, draft.clone()).await?.0, if can_edit { 200 } else { 403 });
+    }
+    m.finish()?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn lagged_stream_requests_resync() -> Result<()> {
+    use axum::body::HttpBody;
+    let f = Fixture::new()?;
+    let (m, _tx) = f.start()?;
+    let (_pose, subject) = tokio::sync::watch::channel(None);
+    let router = http::router(m.clone(), Arc::new(Hub::new(&f.cfg, None, None)), subject);
+    let mut body =
+        router.oneshot(Request::builder().uri("/api/events").header("host", "localhost").body(Body::empty())?).await?.into_body();
+    for _ in 0..129 {
+        m.events.send(("markers", "{}".into()))?;
+    }
+    let frame = std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)).await.unwrap()?;
+    assert_eq!(&frame.into_data().unwrap()[..], b"event: resync\ndata: {}\n\n");
+    m.finish()?;
+    Ok(())
+}
+
+#[test]
+fn unchanged_hints_keep_the_cached_version() -> Result<()> {
+    let f = Fixture::new()?;
+    let mut versions = vec![];
+    for feature in [1, 1, 0] {
+        let (m, tx) = f.start()?;
+        f.chunk(Some(&tx), 0, 0, feature, Bytes::new())?;
+        m.finish()?;
+        versions.push(num(&f.db()?, "SELECT hints_version FROM dimension"));
+    }
+    assert_eq!(versions[0], versions[1]);
+    assert!(versions[2] > versions[1]);
+    Ok(())
+}
+
+#[test]
+fn truncated_tiles_survive_live_ingest_and_unclean_recovery() -> Result<()> {
+    let f = Fixture::new()?;
+    let (m, tx) = f.start()?;
+    f.chunk(Some(&tx), 0, 0, 0, Bytes::new())?;
+    m.finish()?;
+    let path = tiles::file(&m.root.join("tiles").join(&*f.world).join(DIR), 0, 0, 0);
+    fs::write(&path, [])?;
+    let (m, tx) = f.start()?;
+    for x in [1, 32] {
+        f.chunk(Some(&tx), x, 0, 1, Bytes::new())?;
+    }
+    assert_eq!(m.finish()?.chunks, 2);
+    assert_eq!(f.tile(0, 0, 0)?.seen[1], 5);
+    assert_eq!(f.tile(0, 1, 0)?.seen[0], 5);
+    fs::write(path, [])?;
+    f.archive.flush()?;
+    let db = f.db()?;
+    db.execute("UPDATE meta SET value='0' WHERE key='clean'", [])?;
+    let (m, tx) = f.start()?;
+    drop(tx);
+    // Let background recovery finish before closing the service.
+    let metrics = m.join()?;
+    assert_eq!(metrics.chunks, 3);
+    assert_eq!(num(&db, "SELECT chunks FROM dimension"), 3);
+    assert_eq!(f.tile(0, 0, 0)?.seen[..2], [5, 5]);
+    assert_eq!(num(&db, "SELECT value+0 FROM meta WHERE key='clean'"), 1);
+    Ok(())
+}
+
+#[test]
+fn stop_interrupts_forced_reindex() -> Result<()> {
+    let f = Fixture::new()?;
+    for rx in 0..6 {
+        for x in 0..3 {
+            f.chunk(None, rx * 32 + x, 0, 1, Bytes::new())?;
+        }
+    }
+    f.archive.flush()?;
+    // Even old regions must be visited after an interrupted full rebuild.
+    for entry in fs::read_dir(f.cfg.data_dir.join("world").join(&*f.world).join(DIR))? {
+        fs::File::options().write(true).open(entry?.path())?.set_modified(UNIX_EPOCH + Duration::from_secs(60))?;
+    }
+    let root = f.cfg.data_dir.join("map");
+    fs::create_dir_all(&root)?;
+    let index = index::Index::open(&root, &f.cfg.data_dir.join("world"), broadcast::channel(1).0, true)?;
+    let (_tx, rx) = mpsc::channel();
+    let processed = index.run(f.archive.clone(), rx, mpsc::channel().1, |m| m.chunks >= 4, 1)?.chunks;
+    assert_eq!(processed, 4);
+    let db = f.db()?;
+    assert_eq!(num(&db, "SELECT value+0 FROM meta WHERE key='clean'"), 0);
+    assert_eq!(num(&db, "SELECT count(*) FROM replay WHERE next=1024"), 1);
+    let (m, tx) = f.start()?;
+    drop(tx);
+    let rest = m.join()?;
+    assert_eq!(processed + rest.chunks, 18);
+    assert_eq!(num(&db, "SELECT chunks FROM dimension"), 18);
+    assert_eq!(num(&db, "SELECT count(*) FROM hint"), 18);
+    assert_eq!(num(&db, "SELECT value+0 FROM meta WHERE key='clean'"), 1);
+    let snapshot = || -> Result<Vec<_>> {
+        queries::rows(&db, "SELECT level,x,z FROM tile ORDER BY level,x,z", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .into_iter()
+            .map(|(level, x, z)| Ok((level, x, z, queries::tile(&root, &f.world, DIR, level, x, z)?)))
+            .collect()
+    };
+    let resumed = snapshot()?;
+    let (m, tx) = Map::open(&f.cfg, f.archive.clone(), true)?;
+    drop(tx);
+    assert_eq!(m.join()?.chunks, 18);
+    assert_eq!(snapshot()?, resumed);
+    Ok(())
+}
+
+#[test]
+fn archive_errors_and_colliding_dimensions_skip_only_the_bad_input() -> Result<()> {
+    let f = Fixture::new()?;
+    f.chunk(None, 0, 0, 1, Bytes::new())?;
+    f.chunk(None, 32, 0, 1, Bytes::new())?;
+    f.archive.flush()?;
+    let world_dir = f.cfg.data_dir.join("world").join(&*f.world);
+    fs::create_dir(world_dir.join("bad dimension"))?;
+    fs::write(world_dir.join(DIR).join("r.1.0.spr"), b"truncated")?;
+    let (m, tx) = f.start()?;
+    f.dimension(&tx)?;
+    tx.send(Ingest::Dimension { world: f.world.clone(), dimension: DIR.into(), info: vanilla_dimension(NAME).unwrap(), biomes: vec![] })?;
+    drop(tx);
+    let result = m.join()?;
+    assert_eq!(result.chunks, 1);
+    assert_eq!(result.malformed, 3);
+    assert!(!world_dir.join("bad_dimension").exists());
+    assert_eq!(f.tile(0, 0, 0)?.seen[0], 5);
+    Ok(())
+}
+
+#[tokio::test]
+async fn structures_use_an_independent_reader() -> Result<()> {
+    let f = Fixture::new()?;
+    let (m, tx) = f.start()?;
+    f.chunk(Some(&tx), 0, 0, 1, Bytes::new())?;
+    m.finish()?;
+    let router = http::router(m.clone(), Arc::new(Hub::new(&f.cfg, None, None)), tokio::sync::watch::channel(None).1);
+    let (ready, locked) = tokio::sync::oneshot::channel();
+    let (release, wait) = mpsc::channel::<()>();
+    let hold = std::thread::spawn(move || {
+        let _reader = m.reader.lock().unwrap();
+        ready.send(()).unwrap();
+        let _ = wait.recv();
+    });
+    locked.await?;
+    let path = format!("/api/w/{}/{DIR}/structures?near=0,0", f.world);
+    let result = tokio::time::timeout(Duration::from_secs(2), get(&router, &path)).await;
+    drop(release);
+    hold.join().unwrap();
+    assert_eq!(result??[0]["chunks"], 1);
     Ok(())
 }

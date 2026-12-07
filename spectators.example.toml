@@ -51,6 +51,9 @@ enabled = true
 # Anyone who can reach this address can see the whole stored world. Keep it on loopback, or put it
 # behind something that decides who gets in.
 listen = "127.0.0.1:25568"
+# Other names the map may be opened under, such as the host name of a tunnel or reverse proxy.
+# Requests for any host not listed here (or localhost, or the listen address) are refused.
+# allowed_hosts = ["map.example.org"]
 # Pins can be edited from this computer. Set a token to allow it from elsewhere too
 # (the map asks for it); with a token set, it is always required.
 # edit_token = "choose-something-long"

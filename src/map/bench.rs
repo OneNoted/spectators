@@ -286,7 +286,10 @@ fn benchmark(root: &Path, chunks: u32) -> Result<()> {
     println!("index.sqlite: {index} bytes ({:.1} bytes/chunk)", index as f64 / n);
     println!("tiles: {tiles} bytes, {count} files ({:.1} bytes/chunk)", tiles as f64 / n);
     let point = |i: i32| [i * 5 - 500, 700 - i * 7];
-    timing("structures", |i| q::structures(&db, &map.clusters, id, point(i), 2000))?;
+    {
+        let (reader, cache) = &mut *map.clusters.lock().unwrap();
+        timing("structures", |i| q::structures(reader, cache, id, point(i), 2000))?;
+    }
     timing("POIs (2048 blocks)", |i| {
         let [x, z] = point(i);
         q::pois(&db, id, [x, z, x + 2047, z + 2047], None, 2000)

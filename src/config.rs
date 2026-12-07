@@ -83,6 +83,10 @@ pub struct MapConfig {
     pub enabled: bool,
     /// Where browsers reach it. Keep it on loopback unless everyone who can reach it may see the world.
     pub listen: String,
+    /// Host names browsers may use to reach the map, besides `localhost`, loopback addresses and
+    /// the `listen` address itself (for example the name a reverse proxy or tunnel serves it under).
+    /// Requests for any other host are refused, which is what stops DNS rebinding.
+    pub allowed_hosts: Vec<String>,
     /// Required (as a bearer token) to add, change or delete pins. Without one, only loopback
     /// clients may edit.
     pub edit_token: Option<String>,
@@ -131,7 +135,14 @@ impl Default for ArchiveConfig {
 }
 impl Default for MapConfig {
     fn default() -> Self {
-        MapConfig { enabled: true, listen: "127.0.0.1:25568".into(), edit_token: None, seed: None, palette: None }
+        MapConfig {
+            enabled: true,
+            listen: "127.0.0.1:25568".into(),
+            allowed_hosts: Vec::new(),
+            edit_token: None,
+            seed: None,
+            palette: None,
+        }
     }
 }
 

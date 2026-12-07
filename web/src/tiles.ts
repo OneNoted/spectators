@@ -7,7 +7,7 @@ export const UNKNOWN = 0xffff;
 const HEADER = 16;
 const CELLS = TILE * TILE;
 /** Loaded tiles kept (each holds ~2 MB on the GPU and ~1.6 MB of readable data). */
-const KEEP = 40;
+const KEEP = 48;
 const PARALLEL = 6;
 
 export const key = (level: number, x: number, z: number): string => `${level}/${x}/${z}`;
@@ -203,7 +203,9 @@ export class TileStore<T> {
   }
   private evict(): void {
     if (this.tiles.size <= KEEP) return;
-    const oldest = [...this.tiles.entries()].sort((a, b) => a[1].used - b[1].used).slice(0, this.tiles.size - KEEP);
+    // never a tile the current frame is drawing: a big screen may need more than KEEP at once
+    const idle = [...this.tiles.entries()].filter(([, t]) => t.used < this.clock).sort((a, b) => a[1].used - b[1].used);
+    const oldest = idle.slice(0, this.tiles.size - KEEP);
     for (const [k, t] of oldest) {
       this.release(t.gpu);
       this.tiles.delete(k);

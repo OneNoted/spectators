@@ -130,11 +130,18 @@ export class Api {
   deleteMarker = (id: number) => this.json<void>(`/api/markers/${id}`, { method: "DELETE" });
 
   /** Live updates: where the player is, and which tiles or markers changed. */
-  events(on: { subject(s: Subject | null): void; tiles(e: { world: string; dimension: string; tiles: TileRef[] }): void; markers(e: { world: string; dimension: string }): void }): EventSource {
+  events(on: { subject(s: Subject | null): void; tiles(e: { world: string; dimension: string; tiles: TileRef[] }): void; markers(e: { world: string; dimension: string }): void; resync(): void }): EventSource {
     const es = new EventSource(this.base + "/api/events");
     es.addEventListener("subject", (e) => on.subject(JSON.parse((e as MessageEvent<string>).data) as Subject | null));
     es.addEventListener("tiles", (e) => on.tiles(JSON.parse((e as MessageEvent<string>).data)));
     es.addEventListener("markers", (e) => on.markers(JSON.parse((e as MessageEvent<string>).data)));
+    // we fell behind (or the connection dropped and came back): some updates were missed
+    es.addEventListener("resync", () => on.resync());
+    let opened = false;
+    es.addEventListener("open", () => {
+      if (opened) on.resync();
+      opened = true;
+    });
     return es;
   }
 }

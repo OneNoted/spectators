@@ -59,7 +59,7 @@ Open **http://127.0.0.1:25568** while the server runs.
 - **The player**, live, as an arrow. Tick *Follow the player* to keep them centred.
 - **Links and embedding.** The address bar always holds the current view (`#dimension/x/z/zoom`). Add `?pin=x,z,Label` to point at a spot, or `?embed` for a bare map to put in an iframe; *Copy embed code* writes the tag for you.
 
-The map listens on loopback. Whoever can reach it can see the whole stored world, so think before exposing it. Pins can be edited from the same computer; set `[map] edit_token` to allow it from elsewhere.
+The map listens on loopback. Whoever can reach it can see the whole stored world, so think before exposing it. It only answers requests addressed to `localhost`, a loopback address or its own `listen` address; if you serve it under another name (a tunnel, a reverse proxy), list that name in `[map] allowed_hosts`. Pins can be edited from the same computer; set `[map] edit_token` to allow it from elsewhere.
 
 Colours are the project's own hand-picked palette ([`assets/palette.txt`](assets/palette.txt)); no game textures are used or shipped. Point `[map] palette` at a file in the same format to change them.
 

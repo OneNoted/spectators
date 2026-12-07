@@ -12,7 +12,7 @@ use std::{
     collections::{HashMap, HashSet},
     fmt,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 #[derive(Debug)]
@@ -107,7 +107,7 @@ pub struct Structure {
     detail: String,
 }
 type ClusterList = Arc<Vec<Structure>>;
-pub type Clusters = Mutex<HashMap<i64, (i64, ClusterList)>>;
+pub type Clusters = HashMap<i64, (i64, ClusterList)>;
 fn root(links: &mut [usize], mut i: usize) -> usize {
     while links[i] != i {
         links[i] = links[links[i]];
@@ -164,14 +164,14 @@ fn cluster(db: &Connection, id: i64) -> Result<ClusterList> {
 fn distance([x, z]: [i32; 2], px: i32, pz: i32) -> i128 {
     (i128::from(x) - i128::from(px)).pow(2) + (i128::from(z) - i128::from(pz)).pow(2)
 }
-pub fn structures(db: &Connection, cache: &Clusters, id: i64, near: [i32; 2], limit: usize) -> Result<Value> {
+pub fn structures(db: &Connection, cache: &mut Clusters, id: i64, near: [i32; 2], limit: usize) -> Result<Value> {
     let v = db.query_row("SELECT hints_version FROM dimension WHERE id=?", [id], |r| r.get::<_, i64>(0))?;
-    let cached = cache.lock().unwrap().get(&id).filter(|(version, _)| *version == v).map(|p| p.1.clone());
+    let cached = cache.get(&id).filter(|(version, _)| *version == v).map(|p| p.1.clone());
     let list = match cached {
         Some(c) => c,
         None => {
             let c = cluster(db, id)?;
-            cache.lock().unwrap().insert(id, (v, c.clone()));
+            cache.insert(id, (v, c.clone()));
             c
         }
     };

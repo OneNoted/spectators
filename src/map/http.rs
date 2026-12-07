@@ -19,7 +19,12 @@ use axum::{
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{convert::Infallible, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    convert::Infallible,
+    net::{IpAddr, Ipv6Addr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
 use subtle::ConstantTimeEq;
 use tokio::sync::{broadcast, oneshot, watch};
 
@@ -60,21 +65,75 @@ async fn read(map: Arc<Map>, f: impl FnOnce(&Map, &Connection) -> Result<Value> 
     })
     .await
 }
+fn host_part(value: &str) -> Option<&str> {
+    let (host, suffix) = if let Some(value) = value.strip_prefix('[') {
+        let (host, suffix) = value.split_once(']')?;
+        host.parse::<Ipv6Addr>().ok()?;
+        (host, suffix)
+    } else {
+        let at = value.find(':').unwrap_or(value.len());
+        let (host, suffix) = value.split_at(at);
+        if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_')) {
+            return None;
+        }
+        (host, suffix)
+    };
+    if !suffix.is_empty() {
+        let port = suffix.strip_prefix(':')?;
+        if !port.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        port.parse::<u16>().ok()?;
+    }
+    Some(host)
+}
+fn host(headers: &HeaderMap) -> Option<&str> {
+    let mut values = headers.get_all(header::HOST).iter();
+    let value = values.next()?.to_str().ok()?;
+    if values.next().is_some() {
+        return None;
+    }
+    host_part(value)
+}
+fn loopback(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+async fn check_host(State(map): State<Arc<Map>>, req: axum::extract::Request, next: Next) -> Response {
+    let valid = host(req.headers()).is_some_and(|host| {
+        loopback(host)
+            || host_part(&map.cfg.listen)
+                .is_some_and(|name| name.eq_ignore_ascii_case(host) && !name.parse::<IpAddr>().is_ok_and(|ip| ip.is_unspecified()))
+            || map.cfg.allowed_hosts.iter().any(|name| {
+                name.eq_ignore_ascii_case(host)
+                    || name.strip_prefix('[').and_then(|n| n.strip_suffix(']')).is_some_and(|n| n.eq_ignore_ascii_case(host))
+            })
+    });
+    if valid {
+        next.run(req).await
+    } else {
+        (StatusCode::MISDIRECTED_REQUEST, Json(json!({"error":"unrecognised Host; configure [map] allowed_hosts"}))).into_response()
+    }
+}
 fn allowed(map: &Map, headers: &HeaderMap, peer: SocketAddr) -> bool {
-    let Some(token) = &map.cfg.edit_token else { return peer.ip().is_loopback() };
+    if !same_origin(headers) {
+        return false;
+    }
+    let Some(token) = &map.cfg.edit_token else { return peer.ip().is_loopback() && host(headers).is_some_and(loopback) };
     headers
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
         .and_then(|h| h.strip_prefix("Bearer "))
         .is_some_and(|s| bool::from(token.as_bytes().ct_eq(s.as_bytes())))
 }
-fn authorize(app: &App, h: &HeaderMap, peer: SocketAddr) -> Reply<()> {
-    let same = h.get(header::ORIGIN).is_none_or(|origin| {
+fn same_origin(h: &HeaderMap) -> bool {
+    h.get(header::ORIGIN).is_none_or(|origin| {
         let Some(uri) = origin.to_str().ok().and_then(|s| s.parse::<Uri>().ok()) else { return false };
         matches!(uri.scheme_str(), Some("http" | "https"))
             && uri.authority().zip(h.get(header::HOST)).is_some_and(|(a, b)| b.to_str().is_ok_and(|v| v.eq_ignore_ascii_case(a.as_str())))
-    });
-    if same && allowed(&app.map, h, peer) {
+    })
+}
+fn authorize(app: &App, h: &HeaderMap, peer: SocketAddr) -> Reply<()> {
+    if allowed(&app.map, h, peer) {
         Ok(())
     } else {
         Err(Error(Problem(StatusCode::FORBIDDEN, "marker editing denied".into()).into()))
@@ -105,12 +164,22 @@ fn coords<const N: usize>(s: Option<&str>) -> Result<[i32; N]> {
     nums.and_then(|v| v.try_into().ok()).ok_or_else(|| bad("invalid or missing coordinates"))
 }
 async fn query(State(a): State<App>, Path((w, d, op)): Path<(String, String, String)>, Query(f): Query<Filters>) -> Reply<Json<Value>> {
+    let limit = f.limit.unwrap_or(if op == "explore" { 30 } else { 2000 });
+    if op == "structures" {
+        return blocking(move || {
+            let (reader, cache) = &mut *a.map.clusters.lock().unwrap();
+            let tx = reader.transaction()?;
+            let id = q::dimension(&tx, &w, &d)?;
+            let list = q::structures(&tx, cache, id, coords(f.near.as_deref())?, limit)?;
+            tx.commit()?;
+            Ok(Json(list))
+        })
+        .await;
+    }
     read(a.map, move |map, db| {
         let id = q::dimension(db, &w, &d)?;
-        let limit = f.limit.unwrap_or(if op == "explore" { 30 } else { 2000 });
         match op.as_str() {
             "tiles" => q::tile_index(db, id),
-            "structures" => q::structures(db, &map.clusters, id, coords(f.near.as_deref())?, limit),
             "pois" => q::pois(db, id, coords(f.bbox.as_deref())?, f.kinds.as_deref(), limit),
             "grid" | "explore" => {
                 let window = if op == "grid" {
@@ -328,7 +397,7 @@ async fn events(State(a): State<App>) -> impl IntoResponse {
             }
             result=updates.recv()=>match result{
                 Ok((name,data))=>yield Ok(SseEvent::default().event(name).data(&*data)),
-                Err(broadcast::error::RecvError::Lagged(_))=>continue,
+                Err(broadcast::error::RecvError::Lagged(_))=>yield Ok(SseEvent::default().event("resync").data("{}")),
                 Err(broadcast::error::RecvError::Closed)=>break,
             },
         }}
@@ -392,6 +461,7 @@ pub(super) fn router(map: Arc<Map>, hub: Arc<Hub>, subject: watch::Receiver<Opti
         .route("/api/w/{world}/{dim}/tile/{level}/{x}/{z}", get(tile))
         .route("/api/w/{world}/{dim}/{op}", get(query))
         .layer(middleware::from_fn(errors))
+        .layer(middleware::from_fn_with_state(map.clone(), check_host))
         .with_state(App { map, hub, subject })
 }
 pub async fn serve(listener: tokio::net::TcpListener, map: Arc<Map>, hub: Arc<Hub>) -> Result<()> {

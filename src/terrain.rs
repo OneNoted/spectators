@@ -180,13 +180,21 @@ pub fn stored_near(store: &Store, (cx, cz): (i32, i32), radius: i32, skip: &Hash
         }
     }
     wanted.sort_by_key(|&(x, z)| (x - cx).pow(2) + (z - cz).pow(2));
-    let more = wanted.len() > limit;
-    // an unreadable chunk is skipped: it must not end the stream for the ones behind it
-    let read = |pos: (i32, i32)| {
-        let c = store.get(pos.0, pos.1).ok()??;
-        Some(Stored { pos, frame: c.base, patches: decode_patches(&c.patches), seen: c.seen })
-    };
-    (wanted.into_iter().take(limit).filter_map(read).collect(), more)
+    // An unreadable chunk, or one from another protocol version, is passed over: it must not hold
+    // up the chunks behind it, and a client of this version couldn't read it anyway.
+    let mut out = Vec::new();
+    let mut wanted = wanted.into_iter();
+    for pos in wanted.by_ref() {
+        if let Ok(Some(c)) = store.get(pos.0, pos.1) {
+            if c.format == PROTOCOL as u16 {
+                out.push(Stored { pos, frame: c.base, patches: decode_patches(&c.patches), seen: c.seen });
+                if out.len() == limit {
+                    break;
+                }
+            }
+        }
+    }
+    (out, wanted.next().is_some())
 }
 
 #[derive(Default)]
@@ -559,6 +567,25 @@ mod tests {
         assert_eq!(order(&[], 10), [(-32, -32), (-33, -31), (-30, -32)]);
         assert_eq!(order(&[(-32, -32)], 1), [(-33, -31)]);
         assert!(stored_near(&store, (-32, -32), 4, &HashSet::new(), 2).1, "a third chunk is still waiting");
+    }
+
+    #[test]
+    fn unreadable_chunks_do_not_hold_up_the_ones_behind_them() {
+        let (_dir, _archive, mut t, _rx) = archived();
+        let store = t.store(DIM).unwrap();
+        // the two nearest are from another protocol version: a client of this one can't read them
+        for x in 0..2 {
+            store.put(x, 0, chunk(x, 0).framed().clone(), Bytes::new(), now(), PROTOCOL as u16 + 1);
+        }
+        for x in 2..5 {
+            store.put(x, 0, chunk(x, 0).framed().clone(), Bytes::new(), now(), PROTOCOL as u16);
+        }
+        let (got, more) = stored_near(&store, (0, 0), 8, &HashSet::new(), 2);
+        assert_eq!(got.iter().map(|c| c.pos).collect::<Vec<_>>(), [(2, 0), (3, 0)]);
+        assert!(more);
+        let (got, more) = stored_near(&store, (0, 0), 8, &[(2, 0), (3, 0)].into_iter().collect(), 2);
+        assert_eq!(got.iter().map(|c| c.pos).collect::<Vec<_>>(), [(4, 0)]);
+        assert!(!more, "only unreadable chunks are left: the stream ends");
     }
 
     #[test]

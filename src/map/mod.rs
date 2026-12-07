@@ -34,7 +34,7 @@ pub struct Map {
     root: PathBuf,
     cfg: MapConfig,
     reader: Mutex<Connection>,
-    clusters: queries::Clusters,
+    clusters: Mutex<(Connection, queries::Clusters)>,
     events: broadcast::Sender<Event>,
     edits: mpsc::Sender<http::Edit>,
     stop: Arc<AtomicBool>,
@@ -68,13 +68,14 @@ impl Map {
         let (edits, requests) = mpsc::channel();
         let events = broadcast::channel(128).0;
         let stop = Arc::new(AtomicBool::new(false));
-        let index = index::Index::open(&root, events.clone(), force)?;
+        let index = index::Index::open(&root, &cfg.data_dir.join("world"), events.clone(), force)?;
         let reader = Mutex::new(readonly(&root)?);
+        let clusters = Mutex::new((readonly(&root)?, Default::default()));
         let done = stop.clone();
         let worker = std::thread::Builder::new().name("map-index".into()).spawn(move || {
-            let result = index.run(archive, rx, requests, &done);
+            let result = index.run(archive, rx, requests, |_| done.load(Ordering::Acquire), 64);
             if let Err(e) = &result {
-                tracing::warn!("map index stopped: {e:#}");
+                tracing::error!("map has stopped updating: {e:#}; `spectators map reindex` rebuilds it");
             }
             result
         })?;
@@ -83,7 +84,7 @@ impl Map {
                 root,
                 cfg: cfg.map.clone(),
                 reader,
-                clusters: Default::default(),
+                clusters,
                 events,
                 edits,
                 stop,
@@ -96,12 +97,15 @@ impl Map {
     }
     fn finish(&self) -> Result<index::Metrics> {
         self.stop.store(true, Ordering::Release);
+        self.join()
+    }
+    fn join(&self) -> Result<index::Metrics> {
         match self.worker.lock().unwrap().take() {
             Some(w) => w.join().map_err(|_| anyhow!("map index thread panicked"))?,
             None => Ok(Default::default()),
         }
     }
-    /// Drain pending ingest, publish dirty tiles and mark the index clean.
+    /// Drain pending ingest and checkpoint any unfinished archive replay.
     pub fn close(&self) {
         if let Err(e) = self.finish() {
             tracing::warn!("closing map: {e:#}");
@@ -125,8 +129,9 @@ pub fn command(cfg: &Config, words: &[String]) -> Result<()> {
                 "stop the running cam before reindexing"
             );
             let archive = Arc::new(Archive::open(&cfg.data_dir.join("world"), Default::default())?);
-            let (map, _tx) = Map::open(cfg, archive, true)?;
-            let metrics = map.finish()?;
+            let (map, tx) = Map::open(cfg, archive, true)?;
+            drop(tx);
+            let metrics = map.join()?;
             println!("indexed {} chunks, skipped {} malformed", metrics.chunks, metrics.malformed);
             Ok(())
         }
