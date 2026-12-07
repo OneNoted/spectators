@@ -50,6 +50,8 @@ const entities = new Entities();
 let showPlayers = true;
 let showCreatures = true;
 let showThings = true;
+/** Who the last `subjects` event listed, to tell when the people in the legend change. */
+let people = "";
 let grid: Grid | null = null;
 let exploreSet = "";
 let exploreList: Cell[] = [];
@@ -317,6 +319,8 @@ function peopleRows(q: string): HTMLElement[] {
   const visit = (hit: Hit & { item: { x: number; z: number; dimension: string } }): void => {
     const { x, z, dimension } = hit.item;
     if (dimension === dim) return select(hit, true);
+    // like any other move of the view, this ends following: it would pull the view straight back
+    if (follow) setFollow(false);
     void openDimension(dimension, { x, z, scale: Math.max(camera.scale, 2) }).then(() => select(hit));
   };
   const rows: HTMLElement[] = [];
@@ -325,7 +329,7 @@ function peopleRows(q: string): HTMLElement[] {
     const hit: Hit = { type: "subject", item: s };
     rows.push(el("li", {}, [row(who("subject", !s.live), s.name, s.live ? "playing now" : "last seen here", where(s), () => visit(hit), selected?.type === "subject" && selected.item.name === s.name)]));
   }
-  for (const p of showPlayers ? entities.players(world.id) : []) {
+  for (const p of showPlayers ? entities.players(world.id, performance.now()) : []) {
     if (q && !(p.name ?? "").toLowerCase().includes(q)) continue;
     const hit: Hit = { type: "entity", item: p };
     const sub = p.left === null ? `with ${p.by}` : `seen ${age(Date.now() / 1000 - p.left)}`;
@@ -844,7 +848,13 @@ async function start(): Promise<void> {
         }
       }
       for (const p of list) void discoverWorld(p.world).catch(() => {});
-      if (tab === "found") renderPanel();
+      // The list of people only changes when someone comes, goes or changes dimension. Positions
+      // arrive four times a second, and rebuilding the panel that often takes focus and clicks away.
+      const cast = list.map((p) => [p.world, p.dimension, p.name, p.live].join("\t")).join("\n");
+      if (cast !== people) {
+        people = cast;
+        if (tab === "found") renderPanel();
+      }
       invalidate();
     },
     entities(delta) {
@@ -877,7 +887,7 @@ async function start(): Promise<void> {
   });
   // "seen 3 minutes ago" keeps counting while nothing else changes
   setInterval(() => {
-    if (tab === "found" && world && entities.players(world.id).some((p) => p.left !== null)) renderPanel();
+    if (tab === "found" && world && entities.players(world.id, performance.now()).some((p) => p.left !== null)) renderPanel();
     invalidate();
   }, 30_000);
   if (!world) return;

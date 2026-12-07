@@ -57,11 +57,15 @@ test("players in view come before those last seen, the most recent first", () =>
   const e = new Entities();
   const player = (id: number, name: string, left: number | null) => entity(id, { kind: "player", class: "player", name, left });
   expect(e.apply({ add: [player(1, "old", 100), entity(2), player(3, "here", null), player(4, "recent", 900)], move: [], gone: [] }, 0)).toBe(true);
-  expect(e.players("w").map((p) => p.name)).toEqual(["here", "recent", "old"]);
+  expect(e.players("w", 0).map((p) => p.name)).toEqual(["here", "recent", "old"]);
   // a player who leaves view is introduced again under the same id, as last seen
   e.apply({ add: [player(3, "here", 950)], move: [], gone: [] }, 10);
-  expect(e.players("w").map((p) => p.name)).toEqual(["here", "recent", "old"]);
-  expect(e.players("w")[0]!.left).toBe(950);
+  expect(e.players("w", 0).map((p) => p.name)).toEqual(["here", "recent", "old"]);
+  expect(e.players("w", 0)[0]!.left).toBe(950);
+  // someone in a dimension that isn't on screen is still where they were last reported
+  e.apply({ add: [player(5, "below", null)], move: [], gone: [] }, 20);
+  e.apply({ add: [], move: [[5, 40, 64, -8]], gone: [] }, 30);
+  expect(e.players("w", 5000).find((p) => p.name === "below")!.x).toBe(40);
   expect(e.apply({ add: [], move: [], gone: [2] }, 20)).toBe(false);
   expect(e.apply({ add: [], move: [], gone: [1] }, 20)).toBe(true);
 });

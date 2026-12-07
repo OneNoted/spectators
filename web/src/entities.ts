@@ -94,9 +94,14 @@ export class Entities {
     }
     return out;
   }
-  /** The players of a world, in every dimension: those in view first, then the most recently seen. */
-  players(world: string): Entity[] {
-    const out = [...this.all.values()].map((t) => t.entity).filter((e) => e.class === "player" && e.world === world);
+  /** The players of a world, in every dimension, where they are at `now`: those in view first, then the most recently seen. */
+  players(world: string, now: number): Entity[] {
+    const out: Entity[] = [];
+    for (const t of this.all.values()) {
+      if (t.entity.class !== "player" || t.entity.world !== world) continue;
+      [t.entity.x, t.entity.y, t.entity.z] = this.place(t, now);
+      out.push(t.entity);
+    }
     return out.sort((a, b) => (b.left ?? Infinity) - (a.left ?? Infinity) || (a.name ?? "").localeCompare(b.name ?? ""));
   }
 
