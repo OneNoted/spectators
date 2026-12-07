@@ -22,7 +22,7 @@ void main() {
   gl_Position = vec4(uRect.xy + p * uRect.zw, 0.0, 1.0);
 }`;
 
-// Land nobody has seen yet: blank parchment with a faint chunk grid, like an unfilled map.
+// Land nobody has seen yet: a dark sheet with a faint chunk grid, like an unfilled map.
 const PAPER_FS = `#version 300 es
 precision highp float;
 uniform vec2 uCenter;  // world block at the screen centre, wrapped to keep precision
@@ -37,14 +37,14 @@ float grid(vec2 w, float step, float px) {
 void main() {
   vec2 px = gl_FragCoord.xy - uSize * 0.5;
   vec2 w = uCenter + vec2(px.x, -px.y) / uScale;
-  vec3 paper = vec3(0.843, 0.784, 0.627);
-  // paper grain: fixed to the screen so it doesn't shimmer when panning
+  vec3 paper = vec3(0.094, 0.094, 0.145);
+  // grain: fixed to the screen so it doesn't shimmer when panning
   float grain = hash(floor(gl_FragCoord.xy * 0.5)) - 0.5;
-  paper += grain * 0.022;
+  paper += grain * 0.008;
   float chunk = grid(w, 16.0, 1.0) * smoothstep(1.5, 5.0, uScale);
   float region = grid(w, 512.0, 1.2) * smoothstep(0.02, 0.08, uScale);
   float far = grid(w, 8192.0, 1.4);
-  vec3 ink = vec3(0.64, 0.56, 0.40);
+  vec3 ink = vec3(0.271, 0.278, 0.353);
   paper = mix(paper, ink, clamp(chunk * 0.30 + region * 0.45 + far * 0.5, 0.0, 0.6));
   o = vec4(paper, 1.0);
 }`;
@@ -138,7 +138,7 @@ void main() {
     if ((light & 128u) != 0u && lamp == 0.0) c = mix(c, vec3(0.86, 0.13, 0.11), sky == 0.0 ? 0.88 : 0.42);
   }
   // an inked shoreline where the drawing meets land nobody has seen
-  if (!known(p + ivec2(1, 0)) || !known(p + ivec2(-1, 0)) || !known(p + ivec2(0, 1)) || !known(p + ivec2(0, -1))) c = mix(c, vec3(0.17, 0.13, 0.09), 0.55);
+  if (!known(p + ivec2(1, 0)) || !known(p + ivec2(-1, 0)) || !known(p + ivec2(0, 1)) || !known(p + ivec2(0, -1))) c = mix(c, vec3(0.067, 0.067, 0.106), 0.6);
   o = vec4(c, 1.0);
 }`;
 

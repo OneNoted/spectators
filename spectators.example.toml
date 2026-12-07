@@ -82,3 +82,6 @@ listen = "127.0.0.1:25568"
 # seed = 0
 # Block colours of your own, in the format of assets/palette.txt.
 # palette = "palette.txt"
+# The address spectators join in Minecraft. With it set, the map tells its visitors how to watch
+# from the game. Leave it out if the map's visitors shouldn't be pointed at the cam.
+# join_address = "cam.example.org"

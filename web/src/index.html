@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="color-scheme" content="light" />
+    <meta name="color-scheme" content="dark light" />
     <title>World map</title>
     <link rel="stylesheet" href="map.css" />
   </head>
@@ -28,6 +28,11 @@
           <button role="tab" id="tab-explore" aria-selected="false" aria-controls="panel">Explore</button>
         </div>
         <div id="panel" role="tabpanel"></div>
+        <div id="join" hidden>
+          <h2>Watch in Minecraft</h2>
+          <div class="address"><code id="join-address"></code><button id="join-copy">Copy</button></div>
+          <p id="join-how"></p>
+        </div>
       </div>
     </section>
 
@@ -41,14 +46,16 @@
         <label><input type="radio" name="layer" value="light" /> Light</label>
       </fieldset>
       <fieldset>
-        <legend>Over it</legend>
-        <label><input type="checkbox" id="opt-places" checked /> Places</label>
-        <label><input type="checkbox" id="opt-players" checked /> Players</label>
-        <label><input type="checkbox" id="opt-creatures" checked /> Creatures</label>
-        <label><input type="checkbox" id="opt-things" checked /> Items and vehicles</label>
-        <label><input type="checkbox" id="opt-containers" checked /> Containers</label>
-        <label><input type="checkbox" id="opt-grid" /> Chunk grid</label>
-        <label><input type="checkbox" id="opt-follow" /> Follow the player</label>
+        <legend>On the map</legend>
+        <label><input type="checkbox" id="opt-places" checked /><span>Places</span><i class="key place"></i></label>
+        <label><input type="checkbox" id="opt-players" checked /><span>Players</span><i class="key player"></i></label>
+        <label><input type="checkbox" id="opt-monsters" checked /><span>Monsters</span><i class="key monster"></i></label>
+        <label><input type="checkbox" id="opt-creatures" checked /><span>Animals</span><i class="key creature"></i></label>
+        <label><input type="checkbox" id="opt-things" checked /><span>Items, vehicles</span><i class="key thing"></i></label>
+        <label title="Whatever is in a cave or a mine under the surface is drawn hollow"><input type="checkbox" id="opt-below" checked /><span>Below ground</span><i class="key below"></i></label>
+        <label><input type="checkbox" id="opt-containers" checked /><span>Containers</span><i class="key crate"></i></label>
+        <label><input type="checkbox" id="opt-grid" /><span>Chunk grid</span></label>
+        <label><input type="checkbox" id="opt-follow" /><span>Follow the player</span><i class="key subject"></i></label>
       </fieldset>
       <div id="age-key" hidden>
         <span class="ramp"></span>
@@ -60,6 +67,12 @@
         <span class="swatch always">Monsters spawn, day and night</span>
         <span class="swatch night">Monsters spawn at night</span>
       </div>
+      <fieldset id="theme">
+        <legend>Theme</legend>
+        <label><input type="radio" name="theme" value="mocha" aria-label="Mocha, the dark theme" />Mocha</label>
+        <label><input type="radio" name="theme" value="latte" aria-label="Latte, the light theme" />Latte</label>
+        <label><input type="radio" name="theme" value="system" aria-label="Follow the system's theme" checked />System</label>
+      </fieldset>
       <button id="embed" class="quiet">Copy embed code</button>
     </section>
 

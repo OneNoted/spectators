@@ -14,11 +14,46 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLEl
   return node;
 };
 const fmt = (n: number): string => Math.round(n).toLocaleString("en-US");
-const BANNERS = ["#b3261e", "#e08a1e", "#e2c12f", "#4f8a2a", "#2749a8", "#7a3fb0", "#f1e8cf", "#2b2118"];
+const BANNERS = ["#f38ba8", "#fab387", "#f9e2af", "#a6e3a1", "#89b4fa", "#cba6f7", "#cdd6f4", "#11111b"];
+/** A choice the viewer made, kept in this browser. Storage may be off (a private window, an embed). */
+const recall = (key: string): string | null => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+const remember = (key: string, value: string): void => {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // nothing to keep it in
+  }
+};
+
+// ---------------------------------------------------------------- theme
+
+/** Mocha, Latte, or whichever the system asks for. Set before anything is drawn. */
+type Theme = "mocha" | "latte" | "system";
+const light = matchMedia("(prefers-color-scheme: light)");
+let theme: Theme = (["mocha", "latte", "system"] as const).find((t) => t === recall("spectators.theme")) ?? "system";
+function applyTheme(): void {
+  document.documentElement.dataset.theme = theme === "system" ? (light.matches ? "latte" : "mocha") : theme;
+}
+applyTheme();
+light.addEventListener("change", applyTheme);
+for (const r of document.querySelectorAll<HTMLInputElement>('input[name="theme"]')) {
+  r.checked = r.value === theme;
+  r.onchange = () => {
+    theme = r.value as Theme;
+    remember("spectators.theme", theme);
+    applyTheme();
+  };
+}
 
 const params = new URLSearchParams(location.search);
 const embedded = params.has("embed");
-const api = new Api("", params.get("token") ?? localStorage.getItem("spectators.token"));
+const api = new Api("", params.get("token") ?? recall("spectators.token"));
 
 const mapEl = $<HTMLDivElement>("map");
 const notice = $<HTMLDivElement>("notice");
@@ -48,8 +83,11 @@ let subjects: Subject[] = [];
 let subject: Subject | null = null;
 const entities = new Entities();
 let showPlayers = true;
+let showMonsters = true;
 let showCreatures = true;
 let showThings = true;
+/** Whether what is in the caves under the surface is drawn (hollow) or left out. */
+let showBelow = true;
 /** What the subjects found in the containers they opened, in every dimension of this world, and what they carry. */
 let stored: Stored[] = [];
 let carried: Carried[] = [];
@@ -85,7 +123,25 @@ const tiles = new TileStore<GpuTile>(api, renderer.upload, renderer.release, inv
 
 // ---------------------------------------------------------------- drawing
 
-const wanted = (e: Entity): boolean => (e.class === "player" ? showPlayers : e.class === "item" || e.class === "vehicle" ? showThings : showCreatures);
+/** How many blocks under the surface something is: 0 on it, above it, or where the surface isn't known. */
+function below(e: { x: number; y: number; z: number }): number {
+  const hit = tiles.at(Math.floor(e.x), Math.floor(e.z));
+  if (!hit) return 0;
+  const { data } = hit.tile;
+  const state = data.block[hit.index]!;
+  if (state === UNKNOWN) return 0;
+  // The surface is the top of whatever is highest, and under water the bed counts. Under a tree
+  // that is its crown, so there only something far down is surely in a cave.
+  const top = blocks && stateBlock ? (blocks.names[stateBlock[state] ?? 0] ?? "") : "";
+  const slack = /leaves|log|wood|stem|wart|roots|bamboo|vine/.test(top) ? 36 : 4;
+  const depth = Math.floor(data.height[hit.index]! - data.depth[hit.index]! - e.y);
+  return depth >= slack ? depth : 0;
+}
+const wanted = (e: Entity): boolean => {
+  if (e.class === "player") return showPlayers;
+  const shown = e.class === "monster" ? showMonsters : e.class === "creature" ? showCreatures : showThings;
+  return shown && (showBelow || below(e) === 0);
+};
 let drawn = 0;
 let gliding = false;
 function frame(): void {
@@ -114,6 +170,7 @@ function frame(): void {
     markers: showPlaces ? markers : [],
     subjects: subjects.filter((s) => s.world === world?.id && s.dimension === dim),
     entities: world ? entities.in(world.id, dim, t).filter(wanted) : [],
+    below,
     containers: showContainers ? stored.filter((c) => !c.owner && c.dimension === dim) : [],
     holding,
     now: Date.now() / 1000,
@@ -264,7 +321,7 @@ async function refreshNear(): Promise<void> {
 const distance = (x: number, z: number): number => Math.hypot(x - camera.x, z - camera.z);
 const seal = (kind: string): HTMLElement => {
   const s = el("span", { className: "seal" });
-  s.style.background = sealColour(kind);
+  s.style.color = sealColour(kind);
   s.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="${glyphPath(kind)}"/></svg>`;
   return s;
 };
@@ -493,6 +550,7 @@ function select(hit: Hit | null, fly = false): void {
   } else if (hit.type === "subject") {
     const s = hit.item;
     body.push(el("h3", { textContent: s.name }), el("p", { textContent: s.live ? "Playing now" : "Last seen here" }));
+    if (s.live && info?.join) body.push(el("p", {}, ["To watch in Minecraft, join ", el("code", { textContent: info.join }), ` and take ${s.name}'s portal.`]));
     const pockets = carried.find((k) => k.world === s.world && k.name === s.name);
     if (s.live && pockets?.items.length) body.push(el("h4", { textContent: "Carrying" }), itemList(pockets.items));
     const ender = stored.find((c) => c.owner && c.by === s.name);
@@ -510,6 +568,8 @@ function select(hit: Hit | null, fly = false): void {
     const seen = e.left === null ? `seen by ${e.by}` : `last seen ${age(Date.now() / 1000 - e.left)} by ${e.by}`;
     const line = what ? `${what}, ${seen}` : seen;
     body.push(el("h3", { textContent: e.name ?? label(e.kind) }), el("p", { textContent: line[0]!.toUpperCase() + line.slice(1) }));
+    const under = below(e);
+    if (under) body.push(el("p", { textContent: `${fmt(under)} ${under === 1 ? "block" : "blocks"} below the surface.` }));
   } else {
     body.push(el("h3", { textContent: `${label(exploreSet)} spot` }), el("p", { textContent: hit.item.found ? "Found." : hit.item.candidate_known ? "This chunk has been seen. If nothing is marked here, the biome didn't allow one." : "Nobody has seen this chunk yet." }));
   }
@@ -586,7 +646,7 @@ async function savePin(remove: boolean): Promise<void> {
   const token = $<HTMLInputElement>("pin-token").value.trim();
   if (token) {
     api.setToken(token);
-    localStorage.setItem("spectators.token", token);
+    remember("spectators.token", token);
   }
   const y = $<HTMLInputElement>("pin-y").value;
   const next = {
@@ -789,13 +849,26 @@ $<HTMLInputElement>("opt-grid").onchange = (e) => {
 };
 const overIt: [string, (on: boolean) => void][] = [
   ["opt-players", (on) => (showPlayers = on)],
+  ["opt-monsters", (on) => (showMonsters = on)],
   ["opt-creatures", (on) => (showCreatures = on)],
   ["opt-things", (on) => (showThings = on)],
+  ["opt-below", (on) => (showBelow = on)],
   ["opt-containers", (on) => (showContainers = on)],
 ];
+// what the viewer switched off stays off the next time they open the map
+const hiddenMarks = new Set((recall("spectators.hidden") ?? "").split(",").filter(Boolean));
 for (const [id, set] of overIt) {
-  $<HTMLInputElement>(id).onchange = (e) => {
-    set((e.target as HTMLInputElement).checked);
+  const box = $<HTMLInputElement>(id);
+  if (hiddenMarks.has(id)) {
+    box.checked = false;
+    set(false);
+  }
+  box.onchange = (e) => {
+    const on = (e.target as HTMLInputElement).checked;
+    set(on);
+    if (on) hiddenMarks.delete(id);
+    else hiddenMarks.add(id);
+    remember("spectators.hidden", [...hiddenMarks].join(","));
     if (selected?.type === "entity" && !wanted(selected.item)) select(null);
     if (selected?.type === "container" && !showContainers) select(null);
     renderPanel();
@@ -867,6 +940,13 @@ async function start(): Promise<void> {
     notice.replaceChildren(el("h2", { textContent: "The map server isn't answering" }), el("p", { textContent: `${e instanceof Error ? e.message : String(e)}. Check that spectators is running, then reload.` }));
     notice.hidden = false;
     return;
+  }
+  if (info.join && !embedded) {
+    const address = info.join;
+    $("join-address").textContent = address;
+    $("join-how").textContent = `Minecraft: Java Edition ${info.version}. Add it as a server and join: you arrive in the lobby, where every player being watched has a portal.`;
+    $<HTMLButtonElement>("join-copy").onclick = (e) => copy(address, e.currentTarget as HTMLButtonElement);
+    $("join").hidden = false;
   }
   world = info.worlds.find((w) => w.id === params.get("world")) ?? info.worlds.find((w) => w.current) ?? info.worlds[0] ?? null;
   const worlds = $<HTMLSelectElement>("world");

@@ -4,7 +4,7 @@ import type { Cell, Grid, Marker, Stored, Structure, Subject } from "./api";
 import { age, bounds, toScreen, type Camera, type Size } from "./camera";
 import type { Entity, EntityClass } from "./entities";
 
-/** Glyphs in a 16x16 box, drawn in paper colour on a seal. */
+/** Glyphs in a 16x16 box, drawn on a dark seal in the colour of where the structure belongs. */
 const GLYPHS: Record<string, string> = {
   village: "M3 8.2 8 3.6l5 4.6M4.6 7.4V12.4h6.8V7.4M7 12.4V9.6h2v2.8",
   library: "M8 5.2C6.6 4.2 4.8 4 3 4.4v7c1.8-.4 3.6-.2 5 .8 1.4-1 3.2-1.2 5-.8v-7c-1.8-.4-3.6-.2-5 .8zM8 5.2v7",
@@ -24,21 +24,21 @@ const GLYPHS: Record<string, string> = {
   base: "M5 13V3.200M5 3.800h6.400L9.800 6.200l1.600 2.400H5",
 };
 const FALLBACK = "M8 4.400a3.600 3.600 0 1 0 0 7.200 3.600 3.600 0 0 0 0-7.200z";
-/** Seal colours by where a structure belongs: above ground, underground, nether, end, player-made. */
+/** Glyph colours by where a structure belongs: above ground, underground, nether, end, player-made. */
 const SEALS: Record<string, string> = {
-  village: "#7a5a1e",
-  library: "#7a5a1e",
-  base: "#1f5a7a",
-  portal: "#5b2fa0",
-  ruined_portal: "#5b2fa0",
-  fortress: "#7a2a22",
-  bastion: "#7a2a22",
-  end_city: "#6a4a7a",
-  end_gateway: "#6a4a7a",
-  monument: "#1f6a66",
-  stronghold: "#2f4a3a",
+  village: "#fab387",
+  library: "#fab387",
+  base: "#89b4fa",
+  portal: "#cba6f7",
+  ruined_portal: "#cba6f7",
+  fortress: "#eba0ac",
+  bastion: "#eba0ac",
+  end_city: "#f5c2e7",
+  end_gateway: "#f5c2e7",
+  monument: "#94e2d5",
+  stronghold: "#74c7ec",
 };
-const UNDERGROUND = "#3d3a36";
+const UNDERGROUND = "#bac2de";
 const paths = new Map<string, Path2D>();
 const glyph = (kind: string): Path2D => {
   let p = paths.get(kind);
@@ -58,6 +58,8 @@ export interface Scene {
   markers: Marker[];
   subjects: Subject[];
   entities: Entity[];
+  /** How many blocks under the surface an entity is: 0 on it or above it. */
+  below: (e: Entity) => number;
   /** Containers a subject has looked into, and how many of what is being searched for each holds. */
   containers: Stored[];
   holding: Map<Stored, number> | null;
@@ -79,20 +81,23 @@ export type Hit =
 
 /** How each class of entity is drawn, bottom to top, and the scale (pixels per block) it appears from: a zoomed-out map stays a map. */
 const MARKS: Record<EntityClass, { colour: string; r: number; from: number; order: number }> = {
-  item: { colour: "#e2c12f", r: 2.5, from: 3, order: 0 },
-  vehicle: { colour: "#a9793a", r: 3.5, from: 1.5, order: 1 },
-  creature: { colour: "#a6e86f", r: 4, from: 1.5, order: 2 },
-  monster: { colour: "#b3261e", r: 4.5, from: 1.5, order: 3 },
-  player: { colour: "#f1e8cf", r: 6, from: 0, order: 4 },
+  item: { colour: "#9399b2", r: 2.5, from: 3, order: 0 },
+  vehicle: { colour: "#9399b2", r: 3.5, from: 1.5, order: 1 },
+  creature: { colour: "#cdd6f4", r: 3.5, from: 1.5, order: 2 },
+  monster: { colour: "#f38ba8", r: 4.5, from: 1.5, order: 3 },
+  player: { colour: "#cba6f7", r: 6, from: 0, order: 4 },
 };
 
 /** Containers appear from this many pixels per block: up close they are furniture, from afar they are noise. */
 const CHESTS_FROM = 2;
 
-/** Canvas text can't read CSS variables, so the map's lettering face is repeated here. */
-const SERIF = '"Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", "URW Palladio L", P052, Georgia, serif';
-const INK = "#2b2118";
-const PAPER = "#f1e8cf";
+/** Canvas text can't read CSS variables, so the map's lettering face is repeated here. What is
+ * drawn on the terrain is the same in every theme: light marks with a dark edge. */
+const FACE = 'system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif';
+const INK = "#11111b";
+const PAPER = "#cdd6f4";
+const HALO = "rgba(17, 17, 27, 0.9)";
+const RED = "#f38ba8";
 
 export class Overlay {
   private ctx: CanvasRenderingContext2D;
@@ -125,7 +130,7 @@ export class Overlay {
     if (s.hover && s.camera.scale >= 6) this.block(s, s.hover);
     this.structures(s);
     this.markers(s);
-    if (s.pin) this.pin(s, s.pin.x, s.pin.z, "#b3261e", s.pin.label, false);
+    if (s.pin) this.pin(s, s.pin.x, s.pin.z, RED, s.pin.label, false);
     this.containers(s);
     this.entities(s);
     for (const subject of s.subjects) this.subject(s, subject);
@@ -146,7 +151,7 @@ export class Overlay {
       ctx.moveTo(0, Math.round(py) + 0.5);
       ctx.lineTo(s.size.w, Math.round(py) + 0.5);
     }
-    ctx.strokeStyle = "rgba(20, 14, 8, 0.28)";
+    ctx.strokeStyle = "rgba(17, 17, 27, 0.38)";
     ctx.lineWidth = 1;
     ctx.stroke();
   }
@@ -162,14 +167,14 @@ export class Overlay {
       const share = c.total ? c.known / c.total : 0;
       const done = c.found || share >= 0.999 || c.candidate_known === true;
       ctx.lineWidth = 1;
-      ctx.strokeStyle = "rgba(43, 33, 24, 0.55)";
+      ctx.strokeStyle = "rgba(17, 17, 27, 0.6)";
       ctx.setLineDash([6, 5]);
       ctx.strokeRect(Math.round(px) + 0.5, Math.round(py) + 0.5, cell, cell);
       ctx.setLineDash([]);
       // the part of the cell a structure can start in
-      ctx.fillStyle = c.found ? "rgba(122, 90, 30, 0.20)" : done ? "rgba(43, 33, 24, 0.10)" : "rgba(179, 38, 30, 0.09)";
+      ctx.fillStyle = c.found ? "rgba(166, 227, 161, 0.18)" : done ? "rgba(17, 17, 27, 0.14)" : "rgba(243, 139, 168, 0.12)";
       ctx.fillRect(px, py, area, area);
-      ctx.strokeStyle = c.found ? "rgba(122, 90, 30, 0.9)" : done ? "rgba(43, 33, 24, 0.45)" : "rgba(179, 38, 30, 0.85)";
+      ctx.strokeStyle = c.found ? "rgba(166, 227, 161, 0.95)" : done ? "rgba(17, 17, 27, 0.55)" : "rgba(243, 139, 168, 0.9)";
       ctx.strokeRect(Math.round(px) + 0.5, Math.round(py) + 0.5, area, area);
       if (c.candidate) {
         const [qx, qy] = toScreen(s.camera, s.size, c.candidate[0] * 16 + 8, c.candidate[1] * 16 + 8);
@@ -179,15 +184,19 @@ export class Overlay {
         ctx.moveTo(qx, qy - 6);
         ctx.lineTo(qx, qy + 6);
         ctx.lineWidth = 2;
-        ctx.strokeStyle = c.candidate_known ? "rgba(43, 33, 24, 0.7)" : "#b3261e";
+        ctx.strokeStyle = c.candidate_known ? "rgba(17, 17, 27, 0.75)" : RED;
         ctx.stroke();
         this.hits.push({ x: qx, y: qy, r: 10, hit: { type: "cell", item: c } });
       }
       if (area > 64) {
-        ctx.font = `italic 13px ${SERIF}`;
-        ctx.fillStyle = "rgba(20, 14, 8, 0.85)";
+        ctx.font = `600 12px ${FACE}`;
         ctx.textBaseline = "top";
         const text = c.found ? "found" : c.candidate_known === true ? "spot seen" : c.candidate_known === false ? "not seen yet" : `${Math.round(share * 100)}% seen`;
+        ctx.lineWidth = 3;
+        ctx.lineJoin = "round";
+        ctx.strokeStyle = HALO;
+        ctx.strokeText(text, px + 6, py + 5);
+        ctx.fillStyle = PAPER;
         ctx.fillText(text, px + 6, py + 5);
       }
       if (!c.candidate) this.hits.push({ x: px + area / 2, y: py + area / 2, r: Math.max(8, area / 2), hit: { type: "cell", item: c } });
@@ -222,13 +231,14 @@ export class Overlay {
     const r = chosen ? 12 : 10;
     ctx.beginPath();
     ctx.arc(px, py, r, 0, Math.PI * 2);
-    ctx.fillStyle = sealColour(kind);
+    ctx.fillStyle = INK;
     ctx.fill();
     ctx.lineWidth = chosen ? 2.5 : 1.5;
-    ctx.strokeStyle = PAPER;
+    ctx.strokeStyle = chosen ? PAPER : "#585b70";
     ctx.stroke();
     ctx.save();
     ctx.translate(px - 8, py - 8);
+    ctx.strokeStyle = sealColour(kind);
     ctx.lineWidth = 1.3;
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
@@ -241,7 +251,7 @@ export class Overlay {
       const [px, py] = toScreen(s.camera, s.size, m.x + 0.5, m.z + 0.5);
       if (px < -80 || py < -30 || px > s.size.w + 80 || py > s.size.h + 40) continue;
       const chosen = s.selected?.type === "marker" && s.selected.item.id === m.id;
-      this.pin(s, m.x, m.z, m.color || "#b3261e", m.label, chosen);
+      this.pin(s, m.x, m.z, m.color || RED, m.label, chosen);
       this.hits.push({ x: px + 6, y: py - 16, r: 16, hit: { type: "marker", item: m } });
     }
   }
@@ -272,13 +282,13 @@ export class Overlay {
     ctx.fillStyle = INK;
     ctx.fill();
     if (text) {
-      ctx.font = `italic 600 14px ${SERIF}`;
+      ctx.font = `600 13px ${FACE}`;
       ctx.textBaseline = "middle";
       ctx.lineWidth = 3.5;
       ctx.lineJoin = "round";
-      ctx.strokeStyle = "rgba(241, 232, 207, 0.92)";
+      ctx.strokeStyle = HALO;
       ctx.strokeText(text, px + 26, py - 20);
-      ctx.fillStyle = INK;
+      ctx.fillStyle = PAPER;
       ctx.fillText(text, px + 26, py - 20);
     }
   }
@@ -295,7 +305,7 @@ export class Overlay {
       const [w, h] = count === undefined ? [10, 8] : [13, 10.5];
       ctx.beginPath();
       ctx.roundRect(px - w / 2, py - h / 2, w, h, 1.5);
-      ctx.fillStyle = count === undefined ? "#a9793a" : "#e2c12f";
+      ctx.fillStyle = count === undefined ? "#fab387" : "#f9e2af";
       ctx.fill();
       ctx.lineWidth = 1.25;
       ctx.lineJoin = "round";
@@ -317,10 +327,10 @@ export class Overlay {
       }
       if (count !== undefined) {
         const text = count.toLocaleString("en-US");
-        ctx.font = `600 13px ${SERIF}`;
+        ctx.font = `600 13px ${FACE}`;
         ctx.textBaseline = "middle";
         ctx.lineWidth = 3.5;
-        ctx.strokeStyle = "rgba(43, 33, 24, 0.9)";
+        ctx.strokeStyle = HALO;
         ctx.strokeText(text, px + 11, py);
         ctx.fillStyle = PAPER;
         ctx.fillText(text, px + 11, py);
@@ -342,25 +352,26 @@ export class Overlay {
     ctx.lineTo(0, 4);
     ctx.lineTo(-7.5, 8);
     ctx.closePath();
-    ctx.fillStyle = p.live ? "#55ffff" : "#9aa7a7";
+    ctx.fillStyle = p.live ? "#89b4fa" : "#7f849c";
     ctx.fill();
     ctx.lineWidth = 2;
     ctx.lineJoin = "round";
     ctx.strokeStyle = INK;
     ctx.stroke();
     ctx.restore();
-    ctx.font = `600 13px ${SERIF}`;
+    ctx.font = `600 13px ${FACE}`;
     ctx.textBaseline = "middle";
     ctx.lineWidth = 3.5;
     ctx.lineJoin = "round";
-    ctx.strokeStyle = "rgba(43, 33, 24, 0.9)";
+    ctx.strokeStyle = HALO;
     ctx.strokeText(p.name, px + 14, py);
-    ctx.fillStyle = p.live ? "#aaffff" : "#dfe6e6";
+    ctx.fillStyle = p.live ? PAPER : "#a6adc8";
     ctx.fillText(p.name, px + 14, py);
     this.hits.push({ x: px, y: py, r: 13, hit: { type: "subject", item: p } });
   }
 
-  /** Players as a ringed dot with their name; creatures and things as small marks, a shape per class. */
+  /** Players as a ringed dot with their name; creatures and things as small marks, a shape per
+   * class. Whatever is in a cave under the surface is drawn hollow: it is there, but not up here. */
   private entities(s: Scene): void {
     const { ctx } = this;
     const shown = s.entities.filter((e) => s.camera.scale >= MARKS[e.class].from).sort((a, b) => MARKS[a.class].order - MARKS[b.class].order);
@@ -370,6 +381,7 @@ export class Overlay {
       const { colour, r } = MARKS[e.class];
       const chosen = s.selected?.type === "entity" && s.selected.item === e;
       const away = e.left !== null;
+      const hollow = e.class !== "player" && s.below(e) > 0;
       ctx.save();
       if (away) ctx.globalAlpha = 0.62;
       ctx.beginPath();
@@ -379,14 +391,23 @@ export class Overlay {
         ctx.lineTo(px, py + r + 1);
         ctx.lineTo(px - r - 1, py);
         ctx.closePath();
-      } else if (e.class === "vehicle") ctx.rect(px - r, py - r, r * 2, r * 2);
+      } else if (e.class === "vehicle" || e.class === "item") ctx.rect(px - r, py - r, r * 2, r * 2);
       else ctx.arc(px, py, r, 0, Math.PI * 2);
-      ctx.fillStyle = colour;
-      ctx.fill();
       ctx.lineJoin = "round";
-      ctx.lineWidth = e.class === "player" ? 2 : 1.25;
-      ctx.strokeStyle = INK;
-      ctx.stroke();
+      if (hollow) {
+        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = "rgba(17, 17, 27, 0.7)";
+        ctx.stroke();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = colour;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = colour;
+        ctx.fill();
+        ctx.lineWidth = e.class === "player" ? 2 : 1.25;
+        ctx.strokeStyle = INK;
+        ctx.stroke();
+      }
       if (e.class === "player" && !away) {
         ctx.beginPath();
         ctx.arc(px, py, 2, 0, Math.PI * 2);
@@ -402,10 +423,10 @@ export class Overlay {
       }
       if (e.class === "player") {
         const text = away ? `${e.name ?? "player"}, seen ${age(s.now - e.left!)}` : (e.name ?? "player");
-        ctx.font = `${away ? "italic " : ""}600 13px ${SERIF}`;
+        ctx.font = `600 13px ${FACE}`;
         ctx.textBaseline = "middle";
         ctx.lineWidth = 3.5;
-        ctx.strokeStyle = "rgba(43, 33, 24, 0.9)";
+        ctx.strokeStyle = HALO;
         ctx.strokeText(text, px + 12, py);
         ctx.fillStyle = PAPER;
         ctx.fillText(text, px + 12, py);
