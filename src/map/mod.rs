@@ -3,6 +3,7 @@ mod bench;
 mod colors;
 mod http;
 mod index;
+mod live;
 mod queries;
 #[cfg(test)]
 mod tests;

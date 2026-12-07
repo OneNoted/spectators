@@ -1,7 +1,8 @@
-// Everything drawn on top of the terrain: grids, structures, markers and the player.
+// Everything drawn on top of the terrain: grids, structures, markers, and who and what is there now.
 
 import type { Cell, Grid, Marker, Structure, Subject } from "./api";
-import { bounds, toScreen, type Camera, type Size } from "./camera";
+import { age, bounds, toScreen, type Camera, type Size } from "./camera";
+import type { Entity, EntityClass } from "./entities";
 
 /** Glyphs in a 16x16 box, drawn in paper colour on a seal. */
 const GLYPHS: Record<string, string> = {
@@ -56,13 +57,30 @@ export interface Scene {
   hiddenKinds: Set<string>;
   markers: Marker[];
   subjects: Subject[];
+  entities: Entity[];
+  /** Unix seconds, for how long ago someone was last seen. */
+  now: number;
   grid: Grid | null;
   chunkGrid: boolean;
   hover: [number, number] | null;
   selected: Hit | null;
   pin: { x: number; z: number; label: string } | null;
 }
-export type Hit = { type: "structure"; item: Structure } | { type: "marker"; item: Marker } | { type: "cell"; item: Cell } | { type: "subject"; item: Subject };
+export type Hit =
+  | { type: "structure"; item: Structure }
+  | { type: "marker"; item: Marker }
+  | { type: "cell"; item: Cell }
+  | { type: "subject"; item: Subject }
+  | { type: "entity"; item: Entity };
+
+/** How each class of entity is drawn, bottom to top, and the scale (pixels per block) it appears from: a zoomed-out map stays a map. */
+const MARKS: Record<EntityClass, { colour: string; r: number; from: number; order: number }> = {
+  item: { colour: "#e2c12f", r: 2.5, from: 3, order: 0 },
+  vehicle: { colour: "#a9793a", r: 3.5, from: 1.5, order: 1 },
+  creature: { colour: "#a6e86f", r: 4, from: 1.5, order: 2 },
+  monster: { colour: "#b3261e", r: 4.5, from: 1.5, order: 3 },
+  player: { colour: "#f1e8cf", r: 6, from: 0, order: 4 },
+};
 
 /** Canvas text can't read CSS variables, so the map's lettering face is repeated here. */
 const SERIF = '"Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", "URW Palladio L", P052, Georgia, serif';
@@ -101,6 +119,7 @@ export class Overlay {
     this.structures(s);
     this.markers(s);
     if (s.pin) this.pin(s, s.pin.x, s.pin.z, "#b3261e", s.pin.label, false);
+    this.entities(s);
     for (const subject of s.subjects) this.subject(s, subject);
   }
 
@@ -285,5 +304,60 @@ export class Overlay {
     ctx.fillStyle = p.live ? "#aaffff" : "#dfe6e6";
     ctx.fillText(p.name, px + 14, py);
     this.hits.push({ x: px, y: py, r: 13, hit: { type: "subject", item: p } });
+  }
+
+  /** Players as a ringed dot with their name; creatures and things as small marks, a shape per class. */
+  private entities(s: Scene): void {
+    const { ctx } = this;
+    const shown = s.entities.filter((e) => s.camera.scale >= MARKS[e.class].from).sort((a, b) => MARKS[a.class].order - MARKS[b.class].order);
+    for (const e of shown) {
+      const [px, py] = toScreen(s.camera, s.size, e.x, e.z);
+      if (px < -160 || py < -20 || px > s.size.w + 20 || py > s.size.h + 20) continue;
+      const { colour, r } = MARKS[e.class];
+      const chosen = s.selected?.type === "entity" && s.selected.item === e;
+      const away = e.left !== null;
+      ctx.save();
+      if (away) ctx.globalAlpha = 0.62;
+      ctx.beginPath();
+      if (e.class === "monster") {
+        ctx.moveTo(px, py - r - 1);
+        ctx.lineTo(px + r + 1, py);
+        ctx.lineTo(px, py + r + 1);
+        ctx.lineTo(px - r - 1, py);
+        ctx.closePath();
+      } else if (e.class === "vehicle") ctx.rect(px - r, py - r, r * 2, r * 2);
+      else ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fillStyle = colour;
+      ctx.fill();
+      ctx.lineJoin = "round";
+      ctx.lineWidth = e.class === "player" ? 2 : 1.25;
+      ctx.strokeStyle = INK;
+      ctx.stroke();
+      if (e.class === "player" && !away) {
+        ctx.beginPath();
+        ctx.arc(px, py, 2, 0, Math.PI * 2);
+        ctx.fillStyle = INK;
+        ctx.fill();
+      }
+      if (chosen) {
+        ctx.beginPath();
+        ctx.arc(px, py, r + 4, 0, Math.PI * 2);
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = PAPER;
+        ctx.stroke();
+      }
+      if (e.class === "player") {
+        const text = away ? `${e.name ?? "player"}, seen ${age(s.now - e.left!)}` : (e.name ?? "player");
+        ctx.font = `${away ? "italic " : ""}600 13px ${SERIF}`;
+        ctx.textBaseline = "middle";
+        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = "rgba(43, 33, 24, 0.9)";
+        ctx.strokeText(text, px + 12, py);
+        ctx.fillStyle = PAPER;
+        ctx.fillText(text, px + 12, py);
+      }
+      ctx.restore();
+      this.hits.push({ x: px, y: py, r: Math.max(8, r + 3), hit: { type: "entity", item: e } });
+    }
   }
 }

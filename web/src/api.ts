@@ -1,5 +1,7 @@
 // The map server's HTTP API (see src/map/http.rs).
 
+import type { EntityDelta } from "./entities";
+
 export interface Dimension {
   id: string;
   name: string;
@@ -138,10 +140,19 @@ export class Api {
   saveMarker = (m: Marker) => this.json<Marker>(`/api/markers/${m.id}`, { method: "PUT", body: JSON.stringify(m) });
   deleteMarker = (id: number) => this.json<void>(`/api/markers/${id}`, { method: "DELETE" });
 
-  /** Live updates: where the player is, and which tiles or markers changed. */
-  events(on: { subjects(s: Subject[]): void; tiles(e: { world: string; dimension: string; tiles: TileRef[] }): void; markers(e: { world: string; dimension: string }): void; archive(e: ArchiveHealth): void; resync(): void }): EventSource {
+  /** Live updates: where the players are, who and what they see, and which tiles or markers changed. */
+  events(on: {
+    subjects(s: Subject[]): void;
+    /** `null` when a stream starts: it introduces everyone again, so forget who was known. */
+    entities(e: EntityDelta | null): void;
+    tiles(e: { world: string; dimension: string; tiles: TileRef[] }): void;
+    markers(e: { world: string; dimension: string }): void;
+    archive(e: ArchiveHealth): void;
+    resync(): void;
+  }): EventSource {
     const es = new EventSource(this.base + "/api/events");
     es.addEventListener("subjects", (e) => on.subjects(JSON.parse((e as MessageEvent<string>).data) as Subject[]));
+    es.addEventListener("entities", (e) => on.entities(JSON.parse((e as MessageEvent<string>).data) as EntityDelta));
     es.addEventListener("tiles", (e) => on.tiles(JSON.parse((e as MessageEvent<string>).data)));
     es.addEventListener("markers", (e) => on.markers(JSON.parse((e as MessageEvent<string>).data)));
     es.addEventListener("archive", (e) => on.archive(JSON.parse((e as MessageEvent<string>).data)));
@@ -149,6 +160,7 @@ export class Api {
     es.addEventListener("resync", () => on.resync());
     let opened = false;
     es.addEventListener("open", () => {
+      on.entities(null);
       if (opened) on.resync();
       opened = true;
     });

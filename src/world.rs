@@ -142,6 +142,32 @@ fn dimension_height(nbt: &[u8]) -> Option<(i32, i32)> {
 struct Entity {
     spawn: Pkt,
     extras: VecDeque<Pkt>,
+    uuid: u128,
+    kind: i32,
+    /// Where it is now, followed through its move packets.
+    at: [f64; 3],
+}
+
+impl Entity {
+    fn new(spawn: Pkt) -> Option<(i32, Self)> {
+        let mut r = Reader::new(spawn.body());
+        let id = r.varint().ok()?;
+        // a packet cut short still spawns for spectators; it just has no place on the map
+        let rest = (|| Some((r.uuid().ok()?, r.varint().ok()?, [r.f64().ok()?, r.f64().ok()?, r.f64().ok()?])))();
+        let (uuid, kind, at) = rest.unwrap_or((0, -1, [0.0; 3]));
+        Some((id, Entity { spawn, extras: VecDeque::new(), uuid, kind, at }))
+    }
+}
+
+/// An entity the subject sees right now, for the map.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sighting {
+    pub uuid: u128,
+    /// Its entity type's protocol id.
+    pub kind: i32,
+    /// A player's name, from the tab list.
+    pub name: Option<String>,
+    pub at: [f64; 3],
 }
 
 /// What a live packet means for spectators.
@@ -183,6 +209,8 @@ pub struct World {
     tags: Vec<Pkt>,
     history: VecDeque<Pkt>,
     entities: HashMap<i32, Entity>,
+    /// Names from the tab list, by profile id: a player entity only carries the id.
+    players: HashMap<u128, String>,
     subject_extras: VecDeque<Pkt>,
     passengers: HashMap<i32, Pkt>,
     links: HashMap<i32, Pkt>,
@@ -213,6 +241,7 @@ impl World {
             tags: Vec::new(),
             history: VecDeque::new(),
             entities: HashMap::new(),
+            players: HashMap::new(),
             subject_extras: VecDeque::new(),
             passengers: HashMap::new(),
             links: HashMap::new(),
@@ -239,6 +268,7 @@ impl World {
         self.border.clear();
         self.tags.clear();
         self.history.clear();
+        self.players.clear();
         self.clear_entities();
         self.waypoints.clear();
         self.marker = None;
@@ -385,8 +415,8 @@ impl World {
 
             // ---- entities
             P::ADD_ENTITY => {
-                if let Ok(id) = r.varint() {
-                    self.entities.insert(id, Entity { spawn: p.clone(), extras: VecDeque::new() });
+                if let Some((id, entity)) = Entity::new(p.clone()) {
+                    self.entities.insert(id, entity);
                 }
                 Live::Forward(p)
             }
@@ -417,24 +447,49 @@ impl World {
                 }
                 Live::Forward(p)
             }
-            P::MOVE_ENTITY_POS
-            | P::MOVE_ENTITY_POS_ROT
-            | P::MOVE_ENTITY_ROT
-            | P::TELEPORT_ENTITY
-            | P::ENTITY_POSITION_SYNC
-            | P::ROTATE_HEAD
-            | P::SET_ENTITY_MOTION
-            | P::MOVE_MINECART_ALONG_TRACK => Live::Forward(p),
+            P::MOVE_ENTITY_POS | P::MOVE_ENTITY_POS_ROT => {
+                // a step, in 1/4096ths of a block
+                let step = (r.varint(), r.u16(), r.u16(), r.u16());
+                if let (Ok(id), Ok(dx), Ok(dy), Ok(dz)) = step {
+                    if let Some(e) = self.entities.get_mut(&id) {
+                        for (at, d) in e.at.iter_mut().zip([dx, dy, dz]) {
+                            *at += f64::from(d as i16) / 4096.0;
+                        }
+                    }
+                }
+                Live::Forward(p)
+            }
+            P::TELEPORT_ENTITY | P::ENTITY_POSITION_SYNC => {
+                if let (Ok(entity), Ok(x), Ok(y), Ok(z)) = (r.varint(), r.f64(), r.f64(), r.f64()) {
+                    // a teleport may be relative per axis: its flags follow the motion and the rotation
+                    let relative = if id == P::TELEPORT_ENTITY { r.take(32).and_then(|_| r.i32()).unwrap_or(0) } else { 0 };
+                    if let Some(e) = self.entities.get_mut(&entity) {
+                        for (axis, (at, to)) in e.at.iter_mut().zip([x, y, z]).enumerate() {
+                            *at = if relative & (1 << axis) != 0 { *at + to } else { to };
+                        }
+                    }
+                }
+                Live::Forward(p)
+            }
+            P::MOVE_ENTITY_ROT | P::ROTATE_HEAD | P::SET_ENTITY_MOTION | P::MOVE_MINECART_ALONG_TRACK => Live::Forward(p),
 
             // ---- players, scoreboard, bars, maps: kept in order
             P::PLAYER_INFO_UPDATE => {
                 if body.first() != Some(&0x10) {
                     self.remember(&p); // latency-only updates are periodic noise
                 }
+                self.players.extend(added_players(body));
                 Live::Forward(p)
             }
-            P::PLAYER_INFO_REMOVE
-            | P::SET_OBJECTIVE
+            P::PLAYER_INFO_REMOVE => {
+                for _ in 0..r.varint().unwrap_or(0).max(0) {
+                    let Ok(uuid) = r.uuid() else { break };
+                    self.players.remove(&uuid);
+                }
+                self.remember(&p);
+                Live::Forward(p)
+            }
+            P::SET_OBJECTIVE
             | P::SET_DISPLAY_OBJECTIVE
             | P::SET_SCORE
             | P::RESET_SCORE
@@ -556,6 +611,26 @@ impl World {
         }
     }
 
+    /// Every entity the subject sees, where it is now. A rider is wherever its vehicle is: only
+    /// the vehicle gets move packets.
+    pub fn sightings(&self) -> Vec<Sighting> {
+        let mut vehicles = HashMap::new();
+        for (vehicle, p) in &self.passengers {
+            let mut r = Reader::new(p.body());
+            let riders = r.varint().and_then(|_| r.varint()).unwrap_or(0);
+            for _ in 0..riders.max(0) {
+                let Ok(rider) = r.varint() else { break };
+                vehicles.insert(rider, *vehicle);
+            }
+        }
+        let place = |id: &i32, e: &Entity| vehicles.get(id).and_then(|v| self.entities.get(v)).map_or(e.at, |v| v.at);
+        self.entities
+            .iter()
+            .filter(|(_, e)| e.kind >= 0)
+            .map(|(id, e)| Sighting { uuid: e.uuid, kind: e.kind, name: self.players.get(&e.uuid).cloned(), at: place(id, e) })
+            .collect()
+    }
+
     pub fn mark_ready(&mut self) -> bool {
         self.terrain.end_replay();
         self.ready = self.login.is_some() && self.subject.is_some();
@@ -627,6 +702,58 @@ impl World {
     }
 }
 
+/// The players a `player_info_update` adds to the tab list: profile id and name.
+fn added_players(body: &[u8]) -> Vec<(u128, String)> {
+    let mut r = Reader::new(body);
+    let mut out = Vec::new();
+    let (Ok(actions), Ok(count)) = (r.u8(), r.varint()) else { return out };
+    if actions & 0x01 == 0 {
+        return out;
+    }
+    // Each entry holds the fields of every action in the packet, in the actions' order.
+    let entry = |r: &mut Reader| -> Result<(u128, String), crate::protocol::codec::Truncated> {
+        let (uuid, name) = (r.uuid()?, r.string()?);
+        for _ in 0..r.varint()? {
+            r.string()?; // a profile property
+            r.string()?; // and its value
+            if r.bool()? {
+                r.string()?; // its signature
+            }
+        }
+        if actions & 0x02 != 0 && r.bool()? {
+            r.take(16 + 8)?; // chat session id, key expiry
+            r.byte_array()?; // public key
+            r.byte_array()?; // and its signature
+        }
+        if actions & 0x04 != 0 {
+            r.varint()?; // game mode
+        }
+        if actions & 0x08 != 0 {
+            r.bool()?; // listed
+        }
+        if actions & 0x10 != 0 {
+            r.varint()?; // latency
+        }
+        if actions & 0x20 != 0 && r.bool()? {
+            r.skip_nbt()?; // display name
+        }
+        if actions & 0x40 != 0 {
+            r.varint()?; // list order
+        }
+        if actions & 0x80 != 0 {
+            r.bool()?; // hat
+        }
+        Ok((uuid, name))
+    };
+    for _ in 0..count.max(0) {
+        match entry(&mut r) {
+            Ok(player) => out.push(player),
+            Err(_) => break,
+        }
+    }
+    out
+}
+
 struct LoginInfo {
     dimension_type: i32,
     dimension: String,
@@ -674,4 +801,84 @@ pub fn health_bar(health: f32) -> (f32, pk::BossColor) {
         _ => pk::BossColor::Red,
     };
     (hp / 20.0, color)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::codec::{packet, WireWrite};
+    use crate::protocol::crypto::Property;
+    use crate::protocol::Text;
+    use bytes::BufMut;
+
+    fn world() -> World {
+        World::new(Terrain::new(std::path::Path::new("."), None, None))
+    }
+    fn at(w: &World, uuid: u128) -> Option<[f64; 3]> {
+        w.sightings().into_iter().find(|s| s.uuid == uuid).map(|s| s.at)
+    }
+
+    #[test]
+    fn entities_are_followed_through_their_moves() {
+        let mut w = world();
+        w.apply_play(pk::add_entity(7, 70, entity_type::PLAYER, 10.0, 64.0, -4.0, 0.0, 0.0));
+        w.apply_play(pk::add_entity(8, 80, entity_type::ITEM_DISPLAY, 0.0, 70.0, 0.0, 0.0, 0.0));
+        let mut step = packet(P::MOVE_ENTITY_POS);
+        step.put_varint(7);
+        [6144, 0, -1024].into_iter().for_each(|d| step.put_i16(d)); // in 1/4096ths: +1.5, 0, -0.25
+        step.put_bool(true);
+        w.apply_play(Packet::new(step.freeze()));
+        assert_eq!(at(&w, 70), Some([11.5, 64.0, -4.25]));
+        w.apply_play(pk::teleport_entity(8, 100.0, 65.0, 200.0, 0.0, 0.0, true));
+        assert_eq!(at(&w, 80), Some([100.0, 65.0, 200.0]));
+
+        // a rider gets no moves of its own: it is where its vehicle is
+        let mut ride = packet(P::SET_PASSENGERS);
+        [8, 1, 7].into_iter().for_each(|v| ride.put_varint(v));
+        w.apply_play(Packet::new(ride.freeze()));
+        assert_eq!(at(&w, 70), Some([100.0, 65.0, 200.0]));
+        w.apply_play(pk::remove_entities(&[8]));
+        assert_eq!((at(&w, 70), at(&w, 80)), (Some([11.5, 64.0, -4.25]), None));
+    }
+
+    #[test]
+    fn players_are_named_from_the_tab_list() {
+        let mut w = world();
+        let name = |w: &World| w.sightings().first().and_then(|s| s.name.clone());
+        w.apply_play(pk::add_entity(7, 70, entity_type::PLAYER, 0.0, 64.0, 0.0, 0.0, 0.0));
+        assert_eq!(name(&w), None);
+        // two entries, each with every field an entry can have before the next one starts
+        let skin = Property { name: "textures".into(), value: "e30=".into(), signature: Some("c2ln".into()) };
+        let mut b = packet(P::PLAYER_INFO_UPDATE);
+        b.put_u8(0xff);
+        b.put_varint(2);
+        for (uuid, player) in [(60, "someone"), (70, "visitor")] {
+            b.put_uuid(uuid);
+            b.put_string(player);
+            b.put_varint(1);
+            b.put_string(&skin.name);
+            b.put_string(&skin.value);
+            b.put_bool(true);
+            b.put_string(skin.signature.as_deref().unwrap());
+            b.put_bool(true); // a chat session
+            b.put_uuid(1);
+            b.put_i64(0);
+            b.put_byte_array(&[1, 2, 3]);
+            b.put_byte_array(&[4, 5]);
+            b.put_varint(0);
+            b.put_bool(true);
+            b.put_varint(42);
+            b.put_bool(true);
+            Text::new(player).color("gold").write(&mut b);
+            b.put_varint(0);
+            b.put_bool(true);
+        }
+        w.apply_play(Packet::new(b.freeze()));
+        assert_eq!(name(&w).as_deref(), Some("visitor"));
+        // the packet spectators themselves are listed with
+        w.apply_play(pk::player_info_add(70, "renamed", &[skin], 0, &Text::new("renamed")));
+        assert_eq!(name(&w).as_deref(), Some("renamed"));
+        w.apply_play(pk::player_info_remove(&[70]));
+        assert_eq!(name(&w), None);
+    }
 }
