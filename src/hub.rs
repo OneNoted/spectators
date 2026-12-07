@@ -43,8 +43,8 @@ pub enum WorldEvent {
 /// Events for every spectator.
 #[derive(Clone)]
 pub enum Notice {
-    WorldReady,
-    WorldGone,
+    WorldReady(usize),
+    WorldGone(usize),
     Chat(Pkt),
     AccessRequest { name: String },
     Decision { name: String, approved: bool },
@@ -59,7 +59,7 @@ pub struct Join {
 }
 
 enum Request {
-    Join { who: Identity, reply: oneshot::Sender<Option<Join>> },
+    Join { who: Identity, generation: u64, reply: oneshot::Sender<Option<Join>> },
     Positions { reply: oneshot::Sender<Positions> },
 }
 
@@ -89,31 +89,65 @@ pub struct Hub {
     pub settings: Settings,
     pub access: Access,
     key: OnceLock<ServerKey>,
-    pub world: Space<World, WorldEvent>,
+    pub feeds: Vec<Arc<Feed>>,
     pub notice_tx: broadcast::Sender<Notice>,
-    feed_tx: Mutex<Option<mpsc::UnboundedSender<Bytes>>>,
-    requests: Mutex<HashMap<u64, Request>>,
-    next_request: AtomicU64,
     next_entity: AtomicI32,
     pub members: Mutex<BTreeMap<u64, Member>>,
     pub lobby: PlayerSpace,
     pub waiting: PlayerSpace,
-    /// Spectators in the subject's world, visible to each other as floating heads.
-    pub watchers: PlayerSpace,
     pub verifications: Arc<tokio::sync::Semaphore>,
-    pub saved: Mutex<Option<Saved>>,
-    data_dir: std::path::PathBuf,
+    pub saved: Arc<Mutex<Option<Saved>>>,
     archive: Option<Arc<Archive>>,
+    favicon: String,
+}
+
+pub struct Feed {
+    pub id: usize,
+    pub name: Option<String>,
+    pub world: Space<World, WorldEvent>,
+    pub watchers: PlayerSpace,
+    notice_tx: broadcast::Sender<Notice>,
+    feed_tx: Mutex<Option<mpsc::UnboundedSender<Bytes>>>,
+    requests: Mutex<HashMap<u64, Request>>,
+    next_request: AtomicU64,
     pub offline_since: Mutex<Instant>,
     dig: Mutex<Option<Dig>>,
     relocate: AtomicBool,
-    favicon: String,
+    view_distance: i32,
+    saved: Arc<Mutex<Option<Saved>>>,
+    data_dir: std::path::PathBuf,
 }
 
 impl Hub {
     /// `archive` keeps every chunk for good; `index` is the map's ear on what gets stored.
     pub fn new(cfg: &Config, archive: Option<Arc<Archive>>, index: Option<std::sync::mpsc::Sender<Ingest>>) -> Self {
-        let terrain = Terrain::new(&cfg.data_dir, archive.clone(), index).with_world_id(cfg.archive.world_id.clone());
+        let saved = Arc::new(Mutex::new(Saved::load(&cfg.data_dir)));
+        let notice_tx = broadcast::channel(256).0;
+        let shared = crate::terrain::SharedChunks::default();
+        let feeds = (0..cfg.feeds.len().max(1))
+            .map(|id| {
+                let config = cfg.feeds.get(id);
+                let world_id = config.and_then(|f| f.world.clone()).or_else(|| cfg.archive.world_id.clone());
+                let terrain =
+                    Terrain::new(&cfg.data_dir, archive.clone(), index.clone()).with_world_id(world_id).sharing(shared.clone(), id == 0);
+                Arc::new(Feed {
+                    id,
+                    name: config.map(|f| f.name.clone()),
+                    view_distance: cfg.view_distance,
+                    saved: saved.clone(),
+                    data_dir: cfg.data_dir.clone(),
+                    notice_tx: notice_tx.clone(),
+                    world: Space::new(World::new(terrain), 1 << 16),
+                    feed_tx: Mutex::new(None),
+                    requests: Mutex::new(HashMap::new()),
+                    next_request: AtomicU64::new(1),
+                    watchers: Space::new(Players::new(3), 4096),
+                    offline_since: Mutex::new(Instant::now()),
+                    dig: Mutex::new(None),
+                    relocate: AtomicBool::new(false),
+                })
+            })
+            .collect();
         Hub {
             settings: Settings {
                 view_distance: cfg.view_distance,
@@ -125,23 +159,15 @@ impl Hub {
             },
             access: Access::load(cfg.access.clone(), &cfg.data_dir),
             key: OnceLock::new(),
-            world: Space::new(World::new(terrain), 1 << 16),
-            notice_tx: broadcast::channel(256).0,
-            feed_tx: Mutex::new(None),
-            requests: Mutex::new(HashMap::new()),
-            next_request: AtomicU64::new(1),
+            feeds,
+            notice_tx,
             next_entity: AtomicI32::new(2_000_000_000),
             members: Mutex::new(BTreeMap::new()),
             lobby: Space::new(Players::new(2), 4096),
             waiting: Space::new(Players::new(2), 4096),
-            watchers: Space::new(Players::new(3), 4096),
             verifications: Arc::new(tokio::sync::Semaphore::new(4)),
-            saved: Mutex::new(Saved::load(&cfg.data_dir)),
-            data_dir: cfg.data_dir.clone(),
+            saved,
             archive,
-            offline_since: Mutex::new(Instant::now()),
-            dig: Mutex::new(None),
-            relocate: AtomicBool::new(false),
             favicon: format!("data:image/png;base64,{}", STANDARD.encode(include_bytes!("../assets/server-icon.png"))),
         }
     }
@@ -151,6 +177,12 @@ impl Hub {
     }
     pub fn new_entity_id(&self) -> i32 {
         self.next_entity.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
+impl Feed {
+    pub fn label(&self) -> String {
+        self.name.clone().unwrap_or_else(|| self.subject_name())
     }
     pub fn world_ready(&self) -> bool {
         self.world.state().ready
@@ -186,25 +218,25 @@ impl Hub {
 
     /// Join the subject's world. The snapshot is taken in feed order, together with the subject's own
     /// view of where every entity is, so nothing is missed or applied twice.
-    pub async fn join_world(&self, who: Identity) -> Option<Join> {
+    pub async fn join_world(&self, who: Identity, generation: u64) -> Option<Join> {
         if !self.world_ready() {
             return None;
         }
         let (reply, rx) = oneshot::channel();
-        if let Some(id) = self.request(Request::Join { who: who.clone(), reply }) {
+        if let Some(id) = self.request(Request::Join { who: who.clone(), generation, reply }) {
             if let Ok(Ok(join)) = tokio::time::timeout(Duration::from_secs(4), rx).await {
                 return join;
             }
             self.requests.lock().unwrap().remove(&id);
         }
-        self.join_snapshot(&who, None)
+        self.join_snapshot(&who, generation, None)
     }
-    fn join_snapshot(&self, who: &Identity, positions: Option<&Positions>) -> Option<Join> {
+    fn join_snapshot(&self, who: &Identity, generation: u64, positions: Option<&Positions>) -> Option<Join> {
         // Snapshot and subscribe under the world lock: the feed broadcasts under the same lock,
         // so the hand-over has no gap and no overlap.
         let w = self.world.state();
-        w.ready.then(|| Join {
-            snapshot: w.snapshot(who, positions, self.settings.view_distance),
+        (w.ready && w.generation == generation).then(|| Join {
+            snapshot: w.snapshot(who, positions, self.view_distance),
             events: self.world.events.subscribe(),
             in_bundle: w.in_bundle,
             subject: w.subject.clone().expect("ready implies a subject"),
@@ -246,7 +278,7 @@ impl Hub {
     fn world_gone(&self, reason: &str) {
         *self.offline_since.lock().unwrap() = Instant::now();
         tracing::info!("the subject went away: {reason}");
-        let _ = self.notice_tx.send(Notice::WorldGone);
+        let _ = self.notice_tx.send(Notice::WorldGone(self.id));
     }
     pub fn on_hello(&self, v: &serde_json::Value) {
         let mut w = self.world.state();
@@ -312,16 +344,18 @@ impl Hub {
             subject_uuid: subject.uuid,
         };
         drop(w);
+        let mut cache = self.saved.lock().unwrap();
         if let Err(e) = saved.save(&self.data_dir) {
             tracing::warn!("couldn't save the lobby's registries: {e}");
         }
-        *self.saved.lock().unwrap() = Some(saved);
+        *cache = Some(saved);
+        drop(cache);
         tracing::info!("watching {}", subject.username);
-        let _ = self.notice_tx.send(Notice::WorldReady);
+        let _ = self.notice_tx.send(Notice::WorldReady(self.id));
     }
     /// The packets that follow were received by the subject at this time (unix milliseconds).
     pub fn on_time(&self, millis: u64) {
-        self.world.state().terrain.set_time(u32::try_from(millis / 1000).unwrap_or(u32::MAX));
+        self.world.state().terrain.set_time(millis);
     }
     pub fn on_pose(&self, pose: Pose) {
         let mut w = self.world.state();
@@ -350,6 +384,9 @@ impl Hub {
         let mut w = self.world.state();
         let health_changed = w.status.as_ref().is_none_or(|o| (o.health * 2.0).round() != (s.health * 2.0).round());
         let health = s.health;
+        // Older taps only resend POSE after movement. Their status still locates a
+        // stationary subject when the spectator server reconnects.
+        w.pose.get_or_insert_with(|| Pose { x: s.x, y: s.y, z: s.z, ..Default::default() });
         w.status = Some(s);
         if !w.ready {
             return;
@@ -412,7 +449,7 @@ impl Hub {
         let positions = parse_positions(v);
         match request {
             Request::Positions { reply } => drop(reply.send(positions)),
-            Request::Join { who, reply } => drop(reply.send(self.join_snapshot(&who, Some(&positions)))),
+            Request::Join { who, generation, reply } => drop(reply.send(self.join_snapshot(&who, generation, Some(&positions)))),
         }
     }
 
@@ -426,7 +463,7 @@ impl Hub {
             n += 1;
             self.tick_dig();
             if n.is_multiple_of(600) {
-                let mut w = self.world.state();
+                let w = self.world.state();
                 w.terrain.checkpoint();
                 if n.is_multiple_of(6000) {
                     w.terrain.still_seen();
@@ -452,9 +489,14 @@ impl Hub {
     pub fn live_chunks(&self) -> usize {
         self.world.state().terrain.live()
     }
+}
+
+impl Hub {
     /// Shutting down: archive what's loaded and wait until everything queued is on disk.
     pub fn save_terrain(&self) {
-        self.world.state().terrain.unload_all();
+        for feed in &self.feeds {
+            feed.world.state().terrain.unload_all();
+        }
         if let Some(Err(e)) = self.archive.as_ref().map(|a| a.flush()) {
             tracing::warn!("flushing the archive: {e}");
         }
@@ -477,7 +519,9 @@ impl Hub {
         self.members.lock().unwrap().remove(&sid);
         self.lobby.leave(sid);
         self.waiting.leave(sid);
-        self.watchers.leave(sid);
+        for feed in &self.feeds {
+            feed.watchers.leave(sid);
+        }
     }
     pub fn watching(&self) -> Vec<String> {
         self.members.lock().unwrap().values().map(|m| m.name.clone()).collect()
@@ -521,8 +565,14 @@ impl Hub {
     // ------------------------------------------------------------ server list
 
     pub fn status_json(&self) -> String {
-        let live = self.world_ready();
-        let name = self.settings.public_subject_name.clone().unwrap_or_else(|| self.subject_name());
+        let live = self.feeds.iter().any(|f| f.world_ready());
+        let name = self.settings.public_subject_name.clone().unwrap_or_else(|| {
+            if self.feeds.len() == 1 {
+                self.feeds[0].label()
+            } else {
+                format!("{} feeds", self.feeds.len())
+            }
+        });
         let members = self.members.lock().unwrap();
         let online = members.len();
         let count = if online == 0 { String::new() } else { format!("  ·  {online} watching") };

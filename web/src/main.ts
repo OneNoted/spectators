@@ -43,6 +43,7 @@ let camera: Camera = { x: 0, z: 0, scale: 1 };
 let size: Size = { w: 1, h: 1 };
 let structures: Structure[] = [];
 let markers: Marker[] = [];
+let subjects: Subject[] = [];
 let subject: Subject | null = null;
 let grid: Grid | null = null;
 let exploreSet = "";
@@ -86,7 +87,7 @@ function frame(): void {
     structures: showPlaces ? structures : [],
     hiddenKinds,
     markers: showPlaces ? markers : [],
-    subject: subject && world && subject.world === world.id && subject.dimension === dim ? subject : null,
+    subjects: subjects.filter((s) => s.world === world?.id && s.dimension === dim),
     grid,
     chunkGrid,
     hover,
@@ -404,7 +405,7 @@ function openMenu(px: number, py: number): void {
   menu.replaceChildren(
     item("Add a pin here", () => editPin({ x, y, z, label: "", color: BANNERS[0]!, note: "" })),
     item(`Copy ${x} ${y ?? "~"} ${z}`, (b) => copy(`${x} ${y ?? "~"} ${z}`, b), true),
-    item("Copy a link to this spot", (b) => copy(`${location.origin}${location.pathname}?pin=${x},${z}${formatHash(dim, { x, z, scale: camera.scale })}`, b), true),
+    item("Copy a link to this spot", (b) => copy(`${location.origin}${location.pathname}?world=${encodeURIComponent(world?.id ?? "")}&pin=${x},${z}${formatHash(dim, { x, z, scale: camera.scale })}`, b), true),
   );
   place(menu, px - 10, py - 10);
 }
@@ -651,7 +652,7 @@ function setFollow(on: boolean): void {
 }
 $<HTMLInputElement>("opt-follow").onchange = (e) => setFollow((e.target as HTMLInputElement).checked);
 $<HTMLInputElement>("opt-follow").checked = follow;
-$("embed").onclick = (e) => copy(`<iframe src="${location.origin}${location.pathname}?embed${formatHash(dim, camera)}" width="800" height="500" style="border:0" loading="lazy" title="World map"></iframe>`, e.currentTarget as HTMLButtonElement);
+$("embed").onclick = (e) => copy(`<iframe src="${location.origin}${location.pathname}?embed&amp;world=${encodeURIComponent(world?.id ?? "")}${formatHash(dim, camera)}" width="800" height="500" style="border:0" loading="lazy" title="World map"></iframe>`, e.currentTarget as HTMLButtonElement);
 
 const tabs: Record<Tab, HTMLElement> = { found: $("tab-found"), pins: $("tab-pins"), explore: $("tab-explore") };
 for (const [name, button] of Object.entries(tabs) as [Tab, HTMLElement][]) {
@@ -691,7 +692,9 @@ async function start(): Promise<void> {
   if (embedded) {
     const full = $<HTMLAnchorElement>("open-full");
     full.hidden = false;
-    full.href = location.pathname + location.hash;
+    const fullUrl = new URL(location.href);
+    fullUrl.searchParams.delete("embed");
+    full.href = fullUrl.href;
   }
   resize();
   // on a phone the map comes first: the legend starts folded
@@ -705,7 +708,33 @@ async function start(): Promise<void> {
     notice.hidden = false;
     return;
   }
-  world = info.worlds.find((w) => w.current) ?? info.worlds[0] ?? null;
+  world = info.worlds.find((w) => w.id === params.get("world")) ?? info.worlds.find((w) => w.current) ?? info.worlds[0] ?? null;
+  const worlds = $<HTMLSelectElement>("world");
+  function showWorlds(known: World[]): void {
+    worlds.hidden = known.length < 2;
+    worlds.replaceChildren(...known.map((w) => el("option", { value: w.id, textContent: w.id })));
+    worlds.value = world?.id ?? "";
+  }
+  showWorlds(info.worlds);
+  let loadingWorlds = false;
+  async function discoverWorld(id: string): Promise<void> {
+    if (loadingWorlds || info?.worlds.some((w) => w.id === id)) return;
+    loadingWorlds = true;
+    try {
+      info = await api.info();
+      showWorlds(info.worlds);
+      if (!world && info.worlds.some((w) => w.dimensions.length)) location.reload();
+    } finally {
+      loadingWorlds = false;
+    }
+  }
+  worlds.onchange = () => {
+    const url = new URL(location.href);
+    url.searchParams.set("world", worlds.value);
+    url.searchParams.delete("pin");
+    url.hash = "";
+    location.assign(url);
+  };
   if (!world || !world.dimensions.length) {
     world = null;
     notice.replaceChildren(
@@ -726,8 +755,10 @@ async function start(): Promise<void> {
   }
   if (palette) renderer.setPalette(palette);
   api.events({
-    subject(s) {
-      const first = !subject;
+    subjects(list) {
+      subjects = list;
+      const local = list.filter((p) => p.world === world?.id);
+      const s = local.find((p) => p.name === subject?.name && p.live) ?? local.find((p) => p.live) ?? local[0] ?? null;
       subject = s;
       if (s && world && follow && s.world === world.id) {
         if (s.dimension !== dim) void openDimension(s.dimension, { x: s.x, z: s.z, scale: camera.scale });
@@ -737,10 +768,11 @@ async function start(): Promise<void> {
           hashTimer = window.setTimeout(() => void refreshNear(), 2000);
         }
       }
-      if (first && s && !world) location.reload();
+      for (const p of list) void discoverWorld(p.world).catch(() => {});
       invalidate();
     },
     tiles(e) {
+      void discoverWorld(e.world).catch(() => {});
       if (!world || e.world !== world.id || e.dimension !== dim) return;
       const empty = tiles.count === 0;
       tiles.update(e.tiles);

@@ -55,7 +55,7 @@ export interface Scene {
   structures: Structure[];
   hiddenKinds: Set<string>;
   markers: Marker[];
-  subject: Subject | null;
+  subjects: Subject[];
   grid: Grid | null;
   chunkGrid: boolean;
   hover: [number, number] | null;
@@ -101,7 +101,7 @@ export class Overlay {
     this.structures(s);
     this.markers(s);
     if (s.pin) this.pin(s, s.pin.x, s.pin.z, "#b3261e", s.pin.label, false);
-    if (s.subject) this.subject(s, s.subject);
+    for (const subject of s.subjects) this.subject(s, subject);
   }
 
   private chunkGrid(s: Scene): void {

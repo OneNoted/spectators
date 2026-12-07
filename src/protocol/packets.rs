@@ -87,7 +87,6 @@ pub fn finish_configuration() -> Pkt {
 pub fn disconnect_config(t: &Text) -> Pkt {
     text_packet(config::DISCONNECT, t)
 }
-fixed_packet!(keep_alive_config(id: i64) = config::KEEP_ALIVE; put_i64(id));
 
 // ------------------------------------------------------------------ connection & world
 
@@ -367,6 +366,10 @@ pub fn boss_add(uuid: u128, name: &Text, progress: f32, color: BossColor) -> Pkt
     b.put_u8(0);
     done(b)
 }
+fixed_packet!(boss_remove(uuid: u128) = play::BOSS_EVENT; put_uuid(uuid), put_varint(1));
+pub fn bundle_delimiter() -> Pkt {
+    Packet::new(packet(play::BUNDLE_DELIMITER).freeze())
+}
 fixed_packet!(boss_progress(uuid: u128, progress: f32) = play::BOSS_EVENT; put_uuid(uuid), put_varint(2), put_f32(progress));
 fixed_packet!(boss_style(uuid: u128, color: BossColor) = play::BOSS_EVENT; put_uuid(uuid), put_varint(4), put_varint(color as i32), put_varint(0));
 
@@ -448,34 +451,35 @@ pub fn container_content(window: i32, state: i32, items: &[Bytes]) -> Pkt {
 pub struct Command {
     pub name: &'static str,
     /// Takes one word argument, completed by asking us.
-    pub player_arg: bool,
+    pub argument: Option<&'static str>,
+    pub executable: bool,
 }
 pub fn commands(list: &[Command]) -> Pkt {
     // node 0 is the root; then each literal, followed by its argument node if it has one
     let mut b = packet(play::COMMANDS);
-    let node_count = 1 + list.len() + list.iter().filter(|c| c.player_arg).count();
+    let node_count = 1 + list.len() + list.iter().filter(|c| c.argument.is_some()).count();
     b.put_varint(node_count as i32);
     b.put_u8(0);
     b.put_varint(list.len() as i32);
     let literals = list.iter().scan(1, |next, c| {
         let index = *next;
-        *next += 1 + i32::from(c.player_arg);
+        *next += 1 + i32::from(c.argument.is_some());
         Some(index)
     });
     for index in literals.clone() {
         b.put_varint(index);
     }
     for (c, index) in list.iter().zip(literals) {
-        b.put_u8(if c.player_arg { 0x01 } else { 0x05 }); // literal, executable without a child
-        b.put_varint(i32::from(c.player_arg));
-        if c.player_arg {
+        b.put_u8(if c.executable { 0x05 } else { 0x01 }); // literal, executable without a child
+        b.put_varint(i32::from(c.argument.is_some()));
+        if c.argument.is_some() {
             b.put_varint(index + 1);
         }
         b.put_string(c.name);
-        if c.player_arg {
+        if let Some(argument) = c.argument {
             b.put_u8(0x02 | 0x04 | 0x10); // executable argument with custom suggestions
             b.put_varint(0);
-            b.put_string("player");
+            b.put_string(argument);
             b.put_varint(ids::ARG_STRING);
             b.put_varint(0); // single word
             b.put_string("minecraft:ask_server");
@@ -612,7 +616,6 @@ mod golden {
         assert_eq!(h(&set_time_frozen(0, 0)), "73000000000000000000");
         assert_eq!(h(&player_info_remove(&[U])), "4601ac8d728b55314063baa55a2c16249f08");
         assert_eq!(h(&finish_configuration()), "03");
-        assert_eq!(h(&keep_alive_config(5)), "040000000000000005");
     }
 
     #[test]
@@ -675,10 +678,10 @@ mod golden {
 
     #[test]
     fn commands_and_suggestions() {
-        let follow = Command { name: "follow", player_arg: false };
-        let free = Command { name: "free", player_arg: false };
+        let follow = Command { name: "follow", argument: None, executable: true };
+        let free = Command { name: "free", argument: None, executable: true };
         assert_eq!(h(&commands(&[follow, free])), "100300020102050006666f6c6c6f770500046672656500");
-        let approve = Command { name: "approve", player_arg: true };
+        let approve = Command { name: "approve", argument: Some("player"), executable: false };
         assert_eq!(
             h(&commands(&[approve])),
             "100300010101010207617070726f7665160006706c617965720500146d696e6563726166743a61736b5f73657276657200"

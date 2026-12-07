@@ -125,18 +125,21 @@ async fn run(cfg: config::Config) -> Result<()> {
         });
     }
     tracing::info!(
-        "listening on {} ({} mode{}), feed {}",
+        "listening on {} ({} mode{}), {} feed(s)",
         cfg.listen,
         if cfg.online_mode { "online" } else { "offline" },
         if cfg.access.require_approval { ", approval required" } else { "" },
-        cfg.feed.addr
+        hub.feeds.len()
     );
     if !cfg.online_mode && !listener.local_addr()?.ip().is_loopback() {
         tracing::warn!("offline mode on a public address: anyone can claim any name, including an admin's");
     }
 
-    let feeder = tokio::spawn(feed::run(hub.clone(), cfg.feed));
-    tokio::spawn(hub.clone().ticker());
+    let mut feeders = tokio::task::JoinSet::new();
+    for (feed, connection) in hub.feeds.iter().zip(cfg.connections()) {
+        feeders.spawn(feed::run(feed.clone(), connection));
+        feeders.spawn(feed.clone().ticker());
+    }
     tokio::spawn(lobby::ticker(hub.clone()));
     let socket = cfg.control_socket.clone().unwrap_or_else(config::default_socket);
     {
@@ -175,8 +178,7 @@ async fn run(cfg: config::Config) -> Result<()> {
         }
     }
     tracing::info!("saving terrain and shutting down");
-    feeder.abort();
-    let _ = feeder.await;
+    feeders.shutdown().await;
     hub.save_terrain();
     if let Some(map) = map {
         map.close();

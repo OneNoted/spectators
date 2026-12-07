@@ -241,7 +241,7 @@ async fn read_api_and_marker_auth() -> Result<()> {
         f.cfg.map.edit_token = token.clone();
         let (m, tx) = f.start()?;
         let hub = Arc::new(Hub::new(&f.cfg, None, None));
-        let r = http::router(m.clone(), hub, tokio::sync::watch::channel(None).1);
+        let r = http::router(m.clone(), hub, tokio::sync::watch::channel(vec![]).1);
         let info = get(&r, "/api/info").await?;
         assert_eq!(info["can_edit"], token.is_none());
         assert_eq!(info["archive"]["dropped"], 0, "the map can tell when archive writes were lost");
@@ -362,8 +362,9 @@ async fn subject_stream_sends_one_offline_position() -> Result<()> {
     };
     async fn pose(lines: &mut Lines<BufReader<TcpStream>>) -> Result<Value> {
         while let Some(line) = lines.next_line().await? {
-            if let Some(data) = line.strip_prefix("data: ") {
-                return Ok(serde_json::from_str(data)?);
+            if line == "event: subject" {
+                let data = lines.next_line().await?.unwrap();
+                return Ok(serde_json::from_str(data.strip_prefix("data: ").unwrap())?);
             }
         }
         anyhow::bail!("event stream closed")
@@ -379,7 +380,7 @@ async fn subject_stream_sends_one_offline_position() -> Result<()> {
     let mut lines = BufReader::new(stream).lines();
     assert!(timeout(Duration::from_millis(300), pose(&mut lines)).await.is_err());
     {
-        let mut w = hub.world.state();
+        let mut w = hub.feeds[0].world.state();
         w.terrain.set_world(f.world.to_string());
         w.dimension = NAME.into();
         w.subject = Some(crate::world::Subject { username: "fixture".into(), uuid: 0, entity_id: 0 });
@@ -389,7 +390,7 @@ async fn subject_stream_sends_one_offline_position() -> Result<()> {
     let live = timeout(Duration::from_secs(3), pose(&mut lines)).await??;
     assert_eq!(live["live"], true);
     assert_eq!(live["dimension"], DIR);
-    hub.world.state().reset();
+    hub.feeds[0].world.state().reset();
     let mut expected = live;
     expected["live"] = false.into();
     assert_eq!(timeout(Duration::from_secs(3), pose(&mut lines)).await??, expected);
@@ -408,7 +409,7 @@ async fn host_allowlist_covers_reads_streams_assets_and_edits() -> Result<()> {
     f.dimension(&tx)?;
     m.finish()?;
     let (m, _tx) = f.start()?;
-    let router = http::router(m.clone(), Arc::new(Hub::new(&f.cfg, None, None)), tokio::sync::watch::channel(None).1);
+    let router = http::router(m.clone(), Arc::new(Hub::new(&f.cfg, None, None)), tokio::sync::watch::channel(vec![]).1);
     let pins = format!("/api/w/{}/{DIR}/markers", f.world);
     let peer = ConnectInfo("127.0.0.1:1234".parse::<SocketAddr>()?);
     for (method, path) in [
@@ -445,7 +446,7 @@ async fn lagged_stream_requests_resync() -> Result<()> {
     use axum::body::HttpBody;
     let f = Fixture::new()?;
     let (m, _tx) = f.start()?;
-    let (_pose, subject) = tokio::sync::watch::channel(None);
+    let (_pose, subject) = tokio::sync::watch::channel(vec![]);
     let router = http::router(m.clone(), Arc::new(Hub::new(&f.cfg, None, None)), subject);
     let mut body =
         router.oneshot(Request::builder().uri("/api/events").header("host", "localhost").body(Body::empty())?).await?.into_body();
@@ -573,7 +574,7 @@ async fn structures_use_an_independent_reader() -> Result<()> {
     let (m, tx) = f.start()?;
     f.chunk(Some(&tx), 0, 0, 1, Bytes::new())?;
     m.finish()?;
-    let router = http::router(m.clone(), Arc::new(Hub::new(&f.cfg, None, None)), tokio::sync::watch::channel(None).1);
+    let router = http::router(m.clone(), Arc::new(Hub::new(&f.cfg, None, None)), tokio::sync::watch::channel(vec![]).1);
     let (ready, locked) = tokio::sync::oneshot::channel();
     let (release, wait) = mpsc::channel::<()>();
     let hold = std::thread::spawn(move || {

@@ -22,7 +22,8 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// Unix socket for `spectators ctl`. Defaults to `$XDG_RUNTIME_DIR/spectators.sock`.
     pub control_socket: Option<PathBuf>,
-    pub feed: FeedConfig,
+    pub feed: Option<FeedConfig>,
+    pub feeds: Vec<NamedFeed>,
     pub access: AccessConfig,
     pub terrain: TerrainConfig,
     pub archive: ArchiveConfig,
@@ -30,6 +31,15 @@ pub struct Config {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamedFeed {
+    pub name: String,
+    pub world: Option<String>,
+    pub addr: String,
+    pub inject: Option<InjectConfig>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FeedConfig {
     /// The feed (the tap inside the subject's client) we connect to.
@@ -38,7 +48,7 @@ pub struct FeedConfig {
     pub inject: Option<InjectConfig>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InjectConfig {
     /// `host:port` of an HTTP endpoint taking `POST /cmd` with a `js <code>` body.
@@ -113,7 +123,8 @@ impl Default for Config {
             view_distance: 12,
             data_dir: "data".into(),
             control_socket: None,
-            feed: FeedConfig::default(),
+            feed: None,
+            feeds: Vec::new(),
             access: AccessConfig::default(),
             terrain: TerrainConfig::default(),
             archive: ArchiveConfig::default(),
@@ -161,23 +172,36 @@ impl Config {
         let base = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let resolve = |p: &Path| if p.is_absolute() { p.to_path_buf() } else { base.join(p) };
         cfg.data_dir = resolve(&cfg.data_dir);
-        if let Some(i) = &mut cfg.feed.inject {
+        anyhow::ensure!(cfg.feed.is_none() || cfg.feeds.is_empty(), "choose [feed] or [[feeds]]");
+        let plain = |s: &str| (1..=48).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+        let mut names = std::collections::HashSet::new();
+        let mut addresses = std::collections::HashSet::new();
+        for f in &cfg.feeds {
+            anyhow::ensure!(plain(&f.name) && names.insert(f.name.to_ascii_lowercase()), "feed names must be distinct plain names");
+            anyhow::ensure!(!f.addr.is_empty() && addresses.insert(&f.addr), "each feed needs a distinct address");
+            anyhow::ensure!(f.world.as_deref().is_none_or(plain), "feed world must be a plain name");
+        }
+        for i in cfg.feed.iter_mut().filter_map(|f| f.inject.as_mut()).chain(cfg.feeds.iter_mut().filter_map(|f| f.inject.as_mut())) {
             i.script = resolve(&i.script).canonicalize().unwrap_or_else(|_| resolve(&i.script));
         }
         cfg.map.palette = cfg.map.palette.as_deref().map(resolve);
         if let Some(id) = &cfg.archive.world_id {
             // it becomes part of a directory name and of the map's URLs
-            let plain = id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
-            anyhow::ensure!(
-                plain && (1..=48).contains(&id.len()),
-                "[archive] world_id must be 1 to 48 letters, digits, '_' or '-' (got {id:?})"
-            );
+            anyhow::ensure!(plain(id), "[archive] world_id must be 1 to 48 letters, digits, '_' or '-' (got {id:?})");
         }
         cfg.archive.enabled &= cfg.terrain.keep && cfg.terrain.persist;
         cfg.map.enabled &= cfg.archive.enabled;
         cfg.view_distance = cfg.view_distance.clamp(2, 32);
         Ok(cfg)
     }
+    pub fn connections(&self) -> Vec<FeedConfig> {
+        if self.feeds.is_empty() {
+            vec![self.feed.clone().unwrap_or_default()]
+        } else {
+            self.feeds.iter().map(|f| FeedConfig { addr: f.addr.clone(), inject: f.inject.clone() }).collect()
+        }
+    }
+
     pub fn control_socket(&self) -> PathBuf {
         self.control_socket.clone().unwrap_or_else(default_socket)
     }
@@ -203,6 +227,38 @@ mod tests {
         let path = dir.path().join("spectators.toml");
         std::fs::write(&path, toml).unwrap();
         Config::load(&path)
+    }
+
+    #[test]
+    fn feed_tables_validate_names_and_resolve_injection_paths() {
+        let feeds = r#"
+            [[feeds]]
+            name = "bot-a"
+            addr = "localhost:25567"
+            world = "survival"
+            [feeds.inject]
+            control_panel = "localhost:3007"
+            script = "tap.js"
+            [[feeds]]
+            name = "bot-b"
+            addr = "localhost:25569"
+        "#;
+        let cfg = load(feeds).unwrap();
+        let connections = cfg.connections();
+        assert_eq!(connections.len(), 2);
+        assert!(connections[0].inject.as_ref().unwrap().script.is_absolute());
+        assert!(connections[1].inject.is_none());
+        for bad in [feeds.replace("bot-b", "BOT-A"), feeds.replace("survival", "../escape"), format!("[feed]\n{feeds}")] {
+            assert!(load(&bad).is_err());
+        }
+        let cfg = load(
+            r#"[feed.inject]
+            control_panel = "localhost:3007"
+            script = "tap.js"
+        "#,
+        )
+        .unwrap();
+        assert!(cfg.connections()[0].inject.as_ref().unwrap().script.is_absolute());
     }
 
     #[test]

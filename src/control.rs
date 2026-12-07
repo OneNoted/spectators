@@ -74,7 +74,12 @@ fn run(hub: &Hub, line: &str) -> String {
     };
     match cmd {
         "status" => {
-            let live = if hub.world_ready() { "live" } else { "offline" };
+            let feeds = hub
+                .feeds
+                .iter()
+                .map(|f| format!("{} is {}", f.label(), if f.world_ready() { "live" } else { "offline" }))
+                .collect::<Vec<_>>()
+                .join(", ");
             let watching = hub.watching();
             let who = if watching.is_empty() { String::new() } else { format!(": {}", watching.join(", ")) };
             let stored = hub.archive().map_or(String::new(), |a| {
@@ -85,7 +90,11 @@ fn run(hub: &Hub, line: &str) -> String {
                 };
                 format!(", {} written to the archive this run{lost}", s.puts)
             });
-            format!("{} is {live}; {} watching{who}; {} chunks loaded{stored}", hub.subject_name(), watching.len(), hub.live_chunks())
+            format!(
+                "{feeds}; {} watching{who}; {} chunks loaded{stored}",
+                watching.len(),
+                hub.feeds.iter().map(|f| f.live_chunks()).sum::<usize>()
+            )
         }
         "pending" => match hub.pending() {
             p if p.is_empty() => "nobody is waiting".into(),

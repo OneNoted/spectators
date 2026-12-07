@@ -3,7 +3,10 @@ use super::{
     queries::{self as q, bad, missing, Problem, Window},
     seed, send, Event, Map,
 };
-use crate::{hub::Hub, terrain::now};
+use crate::{
+    hub::{Feed, Hub},
+    terrain::now,
+};
 use anyhow::Result;
 use axum::{
     extract::{rejection::JsonRejection, ConnectInfo, Path, Query, State},
@@ -32,7 +35,7 @@ use tokio::sync::{broadcast, oneshot, watch};
 struct App {
     map: Arc<Map>,
     hub: Arc<Hub>,
-    subject: watch::Receiver<Option<Value>>,
+    subject: watch::Receiver<Vec<Option<Value>>>,
 }
 struct Error(anyhow::Error);
 impl From<anyhow::Error> for Error {
@@ -140,12 +143,17 @@ fn authorize(app: &App, h: &HeaderMap, peer: SocketAddr) -> Reply<()> {
     }
 }
 async fn info(State(a): State<App>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap) -> Reply<Json<Value>> {
-    let current = {
-        let w = a.hub.world.state();
-        w.terrain.world().filter(|_| w.ready).cloned()
-    };
+    let current = a
+        .hub
+        .feeds
+        .iter()
+        .filter_map(|feed| {
+            let w = feed.world.state();
+            w.terrain.world().filter(|_| w.ready).cloned()
+        })
+        .collect::<Vec<_>>();
     let can_edit = allowed(&a.map, &h, peer);
-    read(a.map, move |map, db| q::info(map, db, current.as_deref(), can_edit)).await
+    read(a.map, move |map, db| q::info(map, db, &current, can_edit)).await
 }
 async fn biomes(State(a): State<App>, Path(w): Path<String>) -> Reply<Json<Value>> {
     read(a.map, move |_, db| q::biomes(db, &w)).await
@@ -373,28 +381,35 @@ async fn delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn subject(hub: &Hub) -> Option<Value> {
-    let w = hub.world.state();
+fn subject(feed: &Feed) -> Option<Value> {
+    let w = feed.world.state();
     if !w.ready {
         return None;
     }
     let p = w.pose?;
     Some(
-        json!({"world":&**w.terrain.world()?,"dimension":dir(&w.dimension),"name":w.subject.as_ref()?.username,"x":p.x,"y":p.y,"z":p.z,"yaw":p.yaw,"live":true}),
+        json!({"world":&**w.terrain.world()?,"dimension":dir(&w.dimension),"name":feed.name.as_ref().unwrap_or(&w.subject.as_ref()?.username),"x":p.x,"y":p.y,"z":p.z,"yaw":p.yaw,"live":true}),
     )
 }
 async fn events(State(a): State<App>) -> impl IntoResponse {
     let mut updates = a.map.events.subscribe();
     let mut pose = a.subject;
     Sse::new(async_stream::stream! {
-        let first=pose.borrow_and_update().clone();
-        if let Some(s)=first{yield Ok::<_,Infallible>(SseEvent::default().event("subject").data(s.to_string()));}
-        loop{tokio::select!{
-            changed=pose.changed()=>{
-                if changed.is_err(){break}
-                let value=pose.borrow_and_update().clone();
-                if let Some(s)=value{yield Ok(SseEvent::default().event("subject").data(s.to_string()));}
+        let mut previous = Vec::new();
+        loop {
+            let values = pose.borrow_and_update().clone();
+            if values != previous && values.iter().any(Option::is_some) {
+                // Older map clients follow the first feed.
+                if values.first() != previous.first() {
+                    if let Some(Some(s)) = values.first() {
+                        yield Ok::<_,Infallible>(SseEvent::default().event("subject").data(s.to_string()));
+                    }
+                }
+                yield Ok(SseEvent::default().event("subjects").data(json!(values.iter().flatten().collect::<Vec<_>>()).to_string()));
+                previous = values;
             }
+            tokio::select!{
+            changed=pose.changed()=>{ if changed.is_err(){break} }
             result=updates.recv()=>match result{
                 Ok((name,data))=>yield Ok(SseEvent::default().event(name).data(&*data)),
                 Err(broadcast::error::RecvError::Lagged(_))=>yield Ok(SseEvent::default().event("resync").data("{}")),
@@ -443,7 +458,7 @@ async fn errors(req: axum::extract::Request, next: Next) -> Response {
     }
     r
 }
-pub(super) fn router(map: Arc<Map>, hub: Arc<Hub>, subject: watch::Receiver<Option<Value>>) -> Router {
+pub(super) fn router(map: Arc<Map>, hub: Arc<Hub>, subject: watch::Receiver<Vec<Option<Value>>>) -> Router {
     Router::new()
         .route("/", get(asset))
         .route("/map.js", get(asset))
@@ -465,7 +480,7 @@ pub(super) fn router(map: Arc<Map>, hub: Arc<Hub>, subject: watch::Receiver<Opti
         .with_state(App { map, hub, subject })
 }
 pub async fn serve(listener: tokio::net::TcpListener, map: Arc<Map>, hub: Arc<Hub>) -> Result<()> {
-    let (tx, rx) = watch::channel(None);
+    let (tx, rx) = watch::channel(Vec::new());
     let app = router(map.clone(), hub.clone(), rx);
     let poll = async move {
         let mut interval = tokio::time::interval(Duration::from_millis(250));
@@ -479,20 +494,24 @@ pub async fn serve(listener: tokio::net::TcpListener, map: Arc<Map>, hub: Arc<Hu
                 send(&map.events, "archive", now.clone());
                 health = now;
             }
-            let live = subject(&hub);
+            let live: Vec<_> = hub.feeds.iter().map(|feed| subject(feed)).collect();
             tx.send_if_modified(|previous| {
-                if let Some(s) = live {
-                    if previous.as_ref() != Some(&s) {
-                        *previous = Some(s);
-                        return true;
-                    }
-                } else if let Some(s) = previous {
-                    if s["live"] == true {
-                        s["live"] = false.into();
-                        return true;
+                let mut changed = false;
+                previous.resize(live.len(), None);
+                for (slot, next) in previous.iter_mut().zip(live) {
+                    if let Some(next) = next {
+                        if slot.as_ref() != Some(&next) {
+                            *slot = Some(next);
+                            changed = true;
+                        }
+                    } else if let Some(last) = slot {
+                        if last["live"] == true {
+                            last["live"] = false.into();
+                            changed = true;
+                        }
                     }
                 }
-                false
+                changed
             });
         }
     };

@@ -139,9 +139,9 @@ export class Api {
   deleteMarker = (id: number) => this.json<void>(`/api/markers/${id}`, { method: "DELETE" });
 
   /** Live updates: where the player is, and which tiles or markers changed. */
-  events(on: { subject(s: Subject | null): void; tiles(e: { world: string; dimension: string; tiles: TileRef[] }): void; markers(e: { world: string; dimension: string }): void; archive(e: ArchiveHealth): void; resync(): void }): EventSource {
+  events(on: { subjects(s: Subject[]): void; tiles(e: { world: string; dimension: string; tiles: TileRef[] }): void; markers(e: { world: string; dimension: string }): void; archive(e: ArchiveHealth): void; resync(): void }): EventSource {
     const es = new EventSource(this.base + "/api/events");
-    es.addEventListener("subject", (e) => on.subject(JSON.parse((e as MessageEvent<string>).data) as Subject | null));
+    es.addEventListener("subjects", (e) => on.subjects(JSON.parse((e as MessageEvent<string>).data) as Subject[]));
     es.addEventListener("tiles", (e) => on.tiles(JSON.parse((e as MessageEvent<string>).data)));
     es.addEventListener("markers", (e) => on.markers(JSON.parse((e as MessageEvent<string>).data)));
     es.addEventListener("archive", (e) => on.archive(JSON.parse((e as MessageEvent<string>).data)));

@@ -74,29 +74,36 @@ impl Saved {
 }
 
 fn state_line(hub: &Hub) -> Text {
-    if hub.world_ready() {
+    if hub.feeds.len() > 1 {
+        return Text::new(format!("{} of {} live", hub.feeds.iter().filter(|f| f.world_ready()).count(), hub.feeds.len())).color("aqua");
+    }
+    if hub.feeds[0].world_ready() {
         return Text::new("online").color("green");
     }
-    let secs = hub.offline_since.lock().unwrap().elapsed().as_secs();
+    let secs = hub.feeds[0].offline_since.lock().unwrap().elapsed().as_secs();
     let t = if secs < 3600 { format!("{}:{:02}", secs / 60, secs % 60) } else { format!("{}h {:02}m", secs / 3600, (secs / 60) % 60) };
     Text::empty().then(Text::new("offline ").color("gray")).then(Text::new(t).color("white"))
 }
 
 /// The label over the portal: who's on the other side, lit while they're online.
 fn portal_label(hub: &Hub) -> Text {
+    if hub.feeds.len() > 1 {
+        return Text::new("Choose a feed · /watch").color("aqua");
+    }
     let mut t = Text::empty();
-    if let Some(u) = hub.subject_uuid() {
+    if let Some(u) = hub.feeds[0].subject_uuid() {
         t.push(Text::head(u));
         t.push(Text::new(" "));
     }
-    t.then(Text::new(hub.subject_name()).color(if hub.world_ready() { "white" } else { "dark_gray" }))
+    t.then(Text::new(hub.feeds[0].subject_name()).color(if hub.feeds[0].world_ready() { "white" } else { "dark_gray" }))
 }
 
 /// Everything a client needs to enter the lobby (right after configuration). `back` is for
 /// visitors who came over from the world and can go back whenever they like.
 pub fn scene(hub: &Hub, who: &Identity, reg: &Registries, commands: Pkt, back: bool) -> Option<Vec<Pkt>> {
     let dimension = reg.overworld?;
-    let subject = hub.subject_name();
+    let multi = hub.feeds.len() > 1;
+    let subject = if multi { "Spectator lobby".into() } else { hub.feeds[0].subject_name() };
     let mut v = vec![
         pk::login(who.entity_id, dimension, "spectators:lobby", 6, 2),
         who.tab_entry(2),
@@ -106,7 +113,9 @@ pub fn scene(hub: &Hub, who: &Identity, reg: &Registries, commands: Pkt, back: b
         pk::set_time_frozen(reg.clocks, 12_650),
         pk::tab_list(
             &Text::empty().then(Text::new("\n◉ ").color("aqua")).then(Text::new("Lobby\n").color("white")),
-            &if back {
+            &if multi {
+                Text::new("\n/watch to choose a feed\n").color("aqua")
+            } else if back {
                 Text::new("\n/world  or the portal to go back\n").color("dark_gray")
             } else {
                 Text::empty().then(Text::new("\nwaiting for ").color("dark_gray")).then(Text::new(format!("{subject}\n")).color("gray"))
@@ -121,7 +130,7 @@ pub fn scene(hub: &Hub, who: &Identity, reg: &Registries, commands: Pkt, back: b
     v.push(pk::chunks_load_start());
 
     let mut title = Text::empty();
-    if let Some(u) = hub.subject_uuid() {
+    if let Some(u) = hub.feeds[0].subject_uuid().filter(|_| !multi) {
         title.push(Text::head(u));
         title.push(Text::new(" "));
     }

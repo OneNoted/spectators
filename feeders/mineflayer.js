@@ -37,7 +37,8 @@ const MAX_BACKLOG = 96 * 1024 * 1024
 const HISTORY_SLICE = 256 * 1024 // bytes of history written per step; the next step waits for the socket to drain
 
 /** Attach to the raw packet recorder. Returns { attach, close, port } for reconnects and reloads. */
-module.exports = function start(initialBot, { port = 25567, log = console.log, test = false } = {}) {
+module.exports = function start(initialBot, { port = Number(process.env.BOT_SPECTATOR_PORT ?? 25567), log = console.log, test = false } = {}) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new RangeError('Tap port must be an integer from 1 to 65535')
   const key = test ? '__specTapTest' : '__specTap'
   try {
     globalThis[key]?.close()
@@ -200,23 +201,26 @@ module.exports = function start(initialBot, { port = 25567, log = console.log, t
     client.on('packet', onPacket)
 
     let last = ''
+    a.sendPose = (force) => {
+      const p = pose()
+      const k = `${p.x},${p.y},${p.z},${p.yaw},${p.pitch},${p.onGround}`
+      if (force || k !== last) {
+        last = k
+        const x = Buffer.allocUnsafe(33)
+        x.writeDoubleBE(p.x, 0)
+        x.writeDoubleBE(p.y, 8)
+        x.writeDoubleBE(p.z, 16)
+        x.writeFloatBE(p.yaw, 24)
+        x.writeFloatBE(p.pitch, 28)
+        x[32] = p.onGround ? 1 : 0
+        send(T.POSE, x)
+      }
+    }
     let digKey = null
     const onTick = () => {
       try {
         if (!sock || !b.entity) return
-        const p = pose()
-        const k = `${p.x},${p.y},${p.z},${p.yaw},${p.pitch},${p.onGround}`
-        if (k !== last) {
-          last = k
-          const x = Buffer.allocUnsafe(33)
-          x.writeDoubleBE(p.x, 0)
-          x.writeDoubleBE(p.y, 8)
-          x.writeDoubleBE(p.z, 16)
-          x.writeFloatBE(p.yaw, 24)
-          x.writeFloatBE(p.pitch, 28)
-          x[32] = p.onGround ? 1 : 0
-          send(T.POSE, x)
-        }
+        a.sendPose(false)
         const t = b.targetDigBlock
         const dk = t ? `${t.position.x},${t.position.y},${t.position.z}` : null
         if (dk !== digKey) {
@@ -445,6 +449,7 @@ module.exports = function start(initialBot, { port = 25567, log = console.log, t
       queue = []
       live = true
       stamped = 0 // the next live packet says what time it is
+      a.sendPose(true)
       a.sendEquip(true)
       a.sendInv(true)
       a.sendStatus()
