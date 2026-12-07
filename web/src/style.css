@@ -295,6 +295,34 @@ input[type="checkbox"] {
   border: 1.25px solid var(--ink);
   justify-self: center;
 }
+/* who is here: the watched players as their arrow, the players they see as their ringed dot */
+.places.people {
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--rule);
+  padding-bottom: 6px;
+}
+.places .who {
+  justify-self: center;
+}
+.places .who.subject {
+  width: 12px;
+  height: 14px;
+  background: #1fb5b5;
+  clip-path: polygon(50% 0, 100% 100%, 50% 78%, 0 100%);
+}
+.places .who.player {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  background: radial-gradient(var(--ink) 0 2px, var(--paper) 2.5px);
+}
+.places .who.away {
+  opacity: 0.5;
+}
+.places .who.player.away {
+  background: var(--paper);
+}
 .meter {
   width: 20px;
   height: 20px;

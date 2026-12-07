@@ -1,5 +1,5 @@
 use super::{
-    dir,
+    dir, live,
     queries::{self as q, bad, missing, Problem, Window},
     seed, send, Event, Map,
 };
@@ -36,6 +36,7 @@ struct App {
     map: Arc<Map>,
     hub: Arc<Hub>,
     subject: watch::Receiver<Vec<Option<Value>>>,
+    scene: watch::Receiver<Arc<live::Scene>>,
 }
 struct Error(anyhow::Error);
 impl From<anyhow::Error> for Error {
@@ -394,8 +395,11 @@ fn subject(feed: &Feed) -> Option<Value> {
 async fn events(State(a): State<App>) -> impl IntoResponse {
     let mut updates = a.map.events.subscribe();
     let mut pose = a.subject;
+    let mut scene = a.scene;
     Sse::new(async_stream::stream! {
         let mut previous = Vec::new();
+        let mut told = live::Told::default();
+        let mut fresh = true; // a new viewer hears the whole scene
         loop {
             let values = pose.borrow_and_update().clone();
             if values != previous && values.iter().any(Option::is_some) {
@@ -408,8 +412,15 @@ async fn events(State(a): State<App>) -> impl IntoResponse {
                 yield Ok(SseEvent::default().event("subjects").data(json!(values.iter().flatten().collect::<Vec<_>>()).to_string()));
                 previous = values;
             }
+            if std::mem::take(&mut fresh) {
+                let now = scene.borrow_and_update().clone();
+                if let Some(delta) = told.delta(&now) {
+                    yield Ok(SseEvent::default().event("entities").data(delta.to_string()));
+                }
+            }
             tokio::select!{
             changed=pose.changed()=>{ if changed.is_err(){break} }
+            changed=scene.changed()=>{ if changed.is_err(){break} fresh = true; }
             result=updates.recv()=>match result{
                 Ok((name,data))=>yield Ok(SseEvent::default().event(name).data(&*data)),
                 Err(broadcast::error::RecvError::Lagged(_))=>yield Ok(SseEvent::default().event("resync").data("{}")),
@@ -458,7 +469,12 @@ async fn errors(req: axum::extract::Request, next: Next) -> Response {
     }
     r
 }
-pub(super) fn router(map: Arc<Map>, hub: Arc<Hub>, subject: watch::Receiver<Vec<Option<Value>>>) -> Router {
+pub(super) fn router(
+    map: Arc<Map>,
+    hub: Arc<Hub>,
+    subject: watch::Receiver<Vec<Option<Value>>>,
+    scene: watch::Receiver<Arc<live::Scene>>,
+) -> Router {
     Router::new()
         .route("/", get(asset))
         .route("/map.js", get(asset))
@@ -477,17 +493,33 @@ pub(super) fn router(map: Arc<Map>, hub: Arc<Hub>, subject: watch::Receiver<Vec<
         .route("/api/w/{world}/{dim}/{op}", get(query))
         .layer(middleware::from_fn(errors))
         .layer(middleware::from_fn_with_state(map.clone(), check_host))
-        .with_state(App { map, hub, subject })
+        .with_state(App { map, hub, subject, scene })
 }
 pub async fn serve(listener: tokio::net::TcpListener, map: Arc<Map>, hub: Arc<Hub>) -> Result<()> {
     let (tx, rx) = watch::channel(Vec::new());
-    let app = router(map.clone(), hub.clone(), rx);
+    let (scene, scenes) = watch::channel(Arc::new(live::Scene::new()));
+    let app = router(map.clone(), hub.clone(), rx, scenes);
     let poll = async move {
         let mut interval = tokio::time::interval(Duration::from_millis(250));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut health = map.archive_health();
+        let mut tracker = live::Tracker::default();
+        let mut ticks = 0u64;
         loop {
             interval.tick().await;
+            // Once a second, whether or not a map is open: who was last seen where is only known
+            // if someone was keeping track when they left.
+            ticks += 1;
+            if ticks.is_multiple_of(4) {
+                let next = tracker.scene(&hub, now());
+                scene.send_if_modified(|current| {
+                    let changed = **current != next;
+                    if changed {
+                        *current = Arc::new(next);
+                    }
+                    changed
+                });
+            }
             // open maps hear about lost archive writes as they happen (new ones read /api/info)
             let now = map.archive_health();
             if now["dropped"] != health["dropped"] || now["write_errors"] != health["write_errors"] {

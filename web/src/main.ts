@@ -2,6 +2,7 @@
 
 import { Api, type ArchiveHealth, type Biome, type Blocks, type Cell, type Grid, type Info, type Marker, type Structure, type Subject, type World } from "./api";
 import { age, bounds, clampScale, formatHash, levelFor, parseHash, scaleBar, toWorld, zoomAt, type Camera, type Size } from "./camera";
+import { Entities, type Entity } from "./entities";
 import { Renderer, type GpuTile, type Layer } from "./gl";
 import { glyphPath, label, Overlay, sealColour, type Hit } from "./overlay";
 import { TileStore, UNKNOWN } from "./tiles";
@@ -45,6 +46,10 @@ let structures: Structure[] = [];
 let markers: Marker[] = [];
 let subjects: Subject[] = [];
 let subject: Subject | null = null;
+const entities = new Entities();
+let showPlayers = true;
+let showCreatures = true;
+let showThings = true;
 let grid: Grid | null = null;
 let exploreSet = "";
 let exploreList: Cell[] = [];
@@ -72,14 +77,26 @@ const tiles = new TileStore<GpuTile>(api, renderer.upload, renderer.release, inv
 
 // ---------------------------------------------------------------- drawing
 
+const wanted = (e: Entity): boolean => (e.class === "player" ? showPlayers : e.class === "item" || e.class === "vehicle" ? showThings : showCreatures);
+let drawn = 0;
+let gliding = false;
 function frame(): void {
   requestAnimationFrame(frame);
-  if (!dirty) return;
-  dirty = false;
+  // While someone moves, only the overlay is redrawn, twenty times a second, and once more after
+  // the last of them has arrived. The terrain under it stays as it was drawn.
+  const t = performance.now();
+  const moving = entities.moving(t);
+  gliding ||= moving;
+  if (!dirty && !(gliding && t - drawn >= 50)) return;
+  gliding = moving;
+  drawn = t;
   const dpr = window.devicePixelRatio || 1;
-  renderer.resize(size, dpr);
-  const level = levelFor(camera.scale, dpr, tiles.maxLevel);
-  renderer.draw(camera, size, tiles.visible(camera, size, level));
+  if (dirty) {
+    renderer.resize(size, dpr);
+    const level = levelFor(camera.scale, dpr, tiles.maxLevel);
+    renderer.draw(camera, size, tiles.visible(camera, size, level));
+  }
+  dirty = false;
   overlay.draw({
     camera,
     size,
@@ -88,6 +105,8 @@ function frame(): void {
     hiddenKinds,
     markers: showPlaces ? markers : [],
     subjects: subjects.filter((s) => s.world === world?.id && s.dimension === dim),
+    entities: world ? entities.in(world.id, dim, t).filter(wanted) : [],
+    now: Date.now() / 1000,
     grid,
     chunkGrid,
     hover,
@@ -236,6 +255,8 @@ function renderPanel(): void {
   } else if (tab === "found" || (q && tab !== "explore")) {
     const counts = new Map<string, number>();
     for (const s of structures) counts.set(s.kind, (counts.get(s.kind) ?? 0) + 1);
+    const people = peopleRows(q);
+    if (people.length) out.push(el("ul", { className: "places people" }, people));
     if (tab === "found" && !q) {
       if (!structures.length) out.push(el("p", { textContent: "No structures found in the stored chunks yet. They're recognised from what's in a chunk: bells, bookshelves, spawners, portal frames and more." }));
       else {
@@ -261,7 +282,7 @@ function renderPanel(): void {
     const found = structures.filter((s) => !hiddenKinds.has(s.kind) && (!q || label(s.kind).includes(q) || s.detail.includes(q))).sort((a, b) => distance(a.x, a.z) - distance(b.x, b.z));
     const items = [...pins.map(markerRow), ...found.slice(0, 80).map(structureRow)];
     if (items.length) out.push(el("ul", { className: "places" }, items));
-    else if (q) out.push(el("p", { textContent: `Nothing called "${query.trim()}" yet. Try a kind of place, like village or spawner, or coordinates like 120 -340.` }));
+    else if (q && !people.length) out.push(el("p", { textContent: `Nothing called "${query.trim()}" yet. Try a kind of place, like village or spawner, or coordinates like 120 -340.` }));
   } else if (tab === "pins") {
     if (!markers.length) out.push(el("p", { textContent: info?.can_edit === false ? "No pins yet." : "No pins yet. Right-click the map (or press and hold) where you want one." }));
     else out.push(el("ul", { className: "places" }, [...markers].sort((a, b) => distance(a.x, a.z) - distance(b.x, b.z)).map(markerRow)));
@@ -285,6 +306,32 @@ function markerRow(m: Marker): HTMLElement {
   const flag = el("span", { className: "flag" });
   flag.style.background = m.color;
   return el("li", {}, [row(flag, m.label, m.note, far(m.x, m.z), () => select({ type: "marker", item: m }, true), selected?.type === "marker" && selected.item.id === m.id)]);
+}
+
+/** Everyone known in this world: the players being watched, then whoever they see or last saw. */
+function peopleRows(q: string): HTMLElement[] {
+  if (!world) return [];
+  const who = (kind: string, away: boolean): HTMLElement => el("span", { className: `who ${kind}${away ? " away" : ""}` });
+  const elsewhere = (d: string): HTMLElement => el("span", { className: "far", textContent: label((world?.dimensions.find((x) => x.id === d)?.name ?? d).replace(/^minecraft:/, "").replace(/^the_/, "")) });
+  const where = (p: { x: number; z: number; dimension: string }): HTMLElement => (p.dimension === dim ? far(p.x, p.z) : elsewhere(p.dimension));
+  const visit = (hit: Hit & { item: { x: number; z: number; dimension: string } }): void => {
+    const { x, z, dimension } = hit.item;
+    if (dimension === dim) return select(hit, true);
+    void openDimension(dimension, { x, z, scale: Math.max(camera.scale, 2) }).then(() => select(hit));
+  };
+  const rows: HTMLElement[] = [];
+  for (const s of subjects) {
+    if (s.world !== world.id || (q && !s.name.toLowerCase().includes(q))) continue;
+    const hit: Hit = { type: "subject", item: s };
+    rows.push(el("li", {}, [row(who("subject", !s.live), s.name, s.live ? "playing now" : "last seen here", where(s), () => visit(hit), selected?.type === "subject" && selected.item.name === s.name)]));
+  }
+  for (const p of showPlayers ? entities.players(world.id) : []) {
+    if (q && !(p.name ?? "").toLowerCase().includes(q)) continue;
+    const hit: Hit = { type: "entity", item: p };
+    const sub = p.left === null ? `with ${p.by}` : `seen ${age(Date.now() / 1000 - p.left)}`;
+    rows.push(el("li", {}, [row(who("player", p.left !== null), p.name ?? "player", sub, where(p), () => visit(hit), selected?.type === "entity" && selected.item === p)]));
+  }
+  return rows;
 }
 
 function explorePanel(): Node[] {
@@ -376,13 +423,28 @@ function select(hit: Hit | null, fly = false): void {
     if (hit.item.note) body.push(el("p", { textContent: hit.item.note }));
   } else if (hit.type === "subject") {
     body.push(el("h3", { textContent: hit.item.name }), el("p", { textContent: hit.item.live ? "Playing now" : "Last seen here" }));
+  } else if (hit.type === "entity") {
+    const e = hit.item;
+    const what = e.class === "player" ? "Player" : e.name ? label(e.kind) : "";
+    const seen = e.left === null ? `seen by ${e.by}` : `last seen ${age(Date.now() / 1000 - e.left)} by ${e.by}`;
+    const line = what ? `${what}, ${seen}` : seen;
+    body.push(el("h3", { textContent: e.name ?? label(e.kind) }), el("p", { textContent: line[0]!.toUpperCase() + line.slice(1) }));
   } else {
     body.push(el("h3", { textContent: `${label(exploreSet)} spot` }), el("p", { textContent: hit.item.found ? "Found." : hit.item.candidate_known ? "This chunk has been seen. If nothing is marked here, the biome didn't allow one." : "Nobody has seen this chunk yet." }));
   }
   body.push(el("p", { className: "num", textContent: where }));
   const acts = el("div", { className: "acts" }, [act("Copy coordinates", (b) => copy(`${Math.round(x)} ${y === null ? "~" : Math.round(y)} ${Math.round(z)}`, b))]);
   if (hit.type === "marker") acts.append(act("Edit pin", () => editPin(hit.item)));
-  else if (hit.type !== "subject") acts.append(act("Pin this", () => editPin({ x: Math.round(x), y, z: Math.round(z), label: hit.type === "structure" ? label(hit.item.kind) : label(exploreSet), color: BANNERS[0]!, note: "" })));
+  else if (hit.type === "subject") {
+    if (hit.item.live && !embedded)
+      acts.append(
+        act("Follow", () => {
+          subject = hit.item;
+          setFollow(true);
+          closeCard();
+        }),
+      );
+  } else if (hit.type !== "entity") acts.append(act("Pin this", () => editPin({ x: Math.round(x), y, z: Math.round(z), label: hit.type === "structure" ? label(hit.item.kind) : label(exploreSet), color: BANNERS[0]!, note: "" })));
   body.push(acts);
   card.replaceChildren(...body);
   const [px, py] = [(x - camera.x) * camera.scale + size.w / 2, (z - camera.z) * camera.scale + size.h / 2];
@@ -642,6 +704,19 @@ $<HTMLInputElement>("opt-grid").onchange = (e) => {
   chunkGrid = (e.target as HTMLInputElement).checked;
   invalidate();
 };
+const overIt: [string, (on: boolean) => void][] = [
+  ["opt-players", (on) => (showPlayers = on)],
+  ["opt-creatures", (on) => (showCreatures = on)],
+  ["opt-things", (on) => (showThings = on)],
+];
+for (const [id, set] of overIt) {
+  $<HTMLInputElement>(id).onchange = (e) => {
+    set((e.target as HTMLInputElement).checked);
+    if (selected?.type === "entity" && !wanted(selected.item)) select(null);
+    renderPanel();
+    invalidate();
+  };
+}
 function setFollow(on: boolean): void {
   follow = on;
   $<HTMLInputElement>("opt-follow").checked = on;
@@ -769,6 +844,13 @@ async function start(): Promise<void> {
         }
       }
       for (const p of list) void discoverWorld(p.world).catch(() => {});
+      if (tab === "found") renderPanel();
+      invalidate();
+    },
+    entities(delta) {
+      const players = delta ? entities.apply(delta, performance.now()) : (entities.reset(), true);
+      if (selected?.type === "entity" && !entities.has(selected.item.id)) select(null);
+      if (players && tab !== "explore") renderPanel();
       invalidate();
     },
     tiles(e) {
@@ -793,12 +875,17 @@ async function start(): Promise<void> {
       scheduleStructures();
     },
   });
+  // "seen 3 minutes ago" keeps counting while nothing else changes
+  setInterval(() => {
+    if (tab === "found" && world && entities.players(world.id).some((p) => p.left !== null)) renderPanel();
+    invalidate();
+  }, 30_000);
   if (!world) return;
   biomes = await api.biomes(world.id).catch(() => []);
   renderer.setBiomes(biomes);
-  const select = $<HTMLSelectElement>("dimension");
-  select.replaceChildren(...world.dimensions.map((d) => el("option", { value: d.id, textContent: label(d.name.replace(/^minecraft:/, "").replace(/^the_/, "")) })));
-  select.hidden = world.dimensions.length < 2;
+  const dims = $<HTMLSelectElement>("dimension");
+  dims.replaceChildren(...world.dimensions.map((d) => el("option", { value: d.id, textContent: label(d.name.replace(/^minecraft:/, "").replace(/^the_/, "")) })));
+  dims.hidden = world.dimensions.length < 2;
   const from = parseHash(location.hash);
   const startDim = from && world.dimensions.some((d) => d.id === from.dim) ? from.dim : (world.dimensions.find((d) => d.name === "minecraft:overworld") ?? world.dimensions[0]!).id;
   await openDimension(startDim, from?.dim === startDim ? from.camera : pin ? { x: pin.x, z: pin.z, scale: 2 } : undefined);

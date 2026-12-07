@@ -57,9 +57,10 @@ Open **http://127.0.0.1:25568** while the server runs.
 - **Pins.** Right-click (or press and hold) to drop a named banner. Pins are saved by the server and shared by everyone who opens the map.
 - **Explore.** Most structures generate on a grid: one candidate per cell, in a fixed corner of it (villages: one per 34×34 chunks, inside the first 26×26). The Explore tab draws that grid, shows how much of each cell's candidate area has been seen, and lists the nearest cells still worth a visit. Put the world seed in `[map] seed` and each cell shows the exact chunk instead.
 - **Feed positions.** Each feed has a named arrow in its current world and dimension. An offline feed stays at its last known position. Use the world and dimension selectors to explore other maps.
+- **Who's there.** Whatever a feed can see is on the map, live: other players as a ringed dot with their name, and from closer in monsters (red diamonds), animals and villagers (green dots), boats and minecarts (squares) and dropped items (small yellow dots). Feeds of the same world share one picture. A player who walks out of every feed's view stays where they were last seen, faded, with how long ago that was, for a day (or until the server restarts). The legend lists everyone in the world, search finds them by name, and *Follow* on a feed's card keeps the view on it. The layers panel turns players, creatures, and items and vehicles on or off. Positions are sent once a second, and only what changed.
 - **Links and embedding.** The address bar always holds the current view (`#dimension/x/z/zoom`). Add `?pin=x,z,Label` to point at a spot, or `?embed` for a bare map to put in an iframe; *Copy embed code* writes the tag for you.
 
-The map listens on loopback. Whoever can reach it can see the whole stored world, so think before exposing it. It only answers requests addressed to `localhost`, a loopback address or its own `listen` address; if you serve it under another name (a tunnel, a reverse proxy), list that name in `[map] allowed_hosts`. Pins can be edited from the same computer; set `[map] edit_token` to allow it from elsewhere.
+The map listens on loopback. Whoever can reach it can see the whole stored world and who is in it, so think before exposing it. It only answers requests addressed to `localhost`, a loopback address or its own `listen` address; if you serve it under another name (a tunnel, a reverse proxy), list that name in `[map] allowed_hosts`. Pins can be edited from the same computer; set `[map] edit_token` to allow it from elsewhere.
 
 Colours are the project's own hand-picked palette ([`assets/palette.txt`](assets/palette.txt)); no game textures are used or shipped. Point `[map] palette` at a file in the same format to change them.
 
@@ -267,7 +268,7 @@ src/
   feed.rs          the link to the tap
   world.rs         the subject's world: what's cached, what's forwarded
   terrain.rs       live chunks, and the hand-over to the world archive
-  map/             the map index (tiles, places, coverage, pins) and its HTTP server
+  map/             the map index (tiles, places, coverage, pins), who's in view, and its HTTP server
   hub.rs           shared state and events
   session/         a spectator: login, play loop, commands
   space.rs         space state, player membership and gameplay input

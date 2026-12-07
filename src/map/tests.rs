@@ -241,7 +241,7 @@ async fn read_api_and_marker_auth() -> Result<()> {
         f.cfg.map.edit_token = token.clone();
         let (m, tx) = f.start()?;
         let hub = Arc::new(Hub::new(&f.cfg, None, None));
-        let r = http::router(m.clone(), hub, tokio::sync::watch::channel(vec![]).1);
+        let r = http::router(m.clone(), hub, tokio::sync::watch::channel(vec![]).1, tokio::sync::watch::channel(Default::default()).1);
         let info = get(&r, "/api/info").await?;
         assert_eq!(info["can_edit"], token.is_none());
         assert_eq!(info["archive"]["dropped"], 0, "the map can tell when archive writes were lost");
@@ -401,6 +401,56 @@ async fn subject_stream_sends_one_offline_position() -> Result<()> {
 }
 
 #[tokio::test]
+async fn entity_stream_introduces_who_is_seen_and_keeps_players_who_left() -> Result<()> {
+    use crate::protocol::{ids::entity_type, packets as pk, Text};
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+        net::{TcpListener, TcpStream},
+        time::timeout,
+    };
+    async fn entities(lines: &mut Lines<BufReader<TcpStream>>) -> Result<Value> {
+        while let Some(line) = timeout(Duration::from_secs(5), lines.next_line()).await?? {
+            if line == "event: entities" {
+                let data = lines.next_line().await?.unwrap();
+                return Ok(serde_json::from_str(data.strip_prefix("data: ").unwrap())?);
+            }
+        }
+        anyhow::bail!("event stream closed")
+    }
+    let f = Fixture::new()?;
+    let (m, _tx) = f.start()?;
+    let hub = Arc::new(Hub::new(&f.cfg, None, None));
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let addr = listener.local_addr()?;
+    let server = tokio::spawn(http::serve(listener, m.clone(), hub.clone()));
+    let mut stream = TcpStream::connect(addr).await?;
+    stream.write_all(b"GET /api/events HTTP/1.1\r\nHost: localhost\r\n\r\n").await?;
+    let mut lines = BufReader::new(stream).lines();
+    {
+        let mut w = hub.feeds[0].world.state();
+        w.terrain.set_world(f.world.to_string());
+        w.dimension = NAME.into();
+        w.subject = Some(crate::world::Subject { username: "fixture".into(), uuid: 1, entity_id: 0 });
+        w.ready = true;
+        w.apply_play(pk::player_info_add(7, "visitor", &[], 0, &Text::new("visitor")));
+        w.apply_play(pk::add_entity(3, 7, entity_type::PLAYER, 5.0, 64.0, -5.25, 0.0, 0.0));
+    }
+    let seen = entities(&mut lines).await?;
+    let visitor = &seen["add"][0];
+    assert_eq!((&visitor["name"], &visitor["class"], &visitor["by"]), (&json!("visitor"), &json!("player"), &json!("fixture")));
+    assert_eq!((&visitor["world"], &visitor["dimension"]), (&json!(&*f.world), &json!(DIR)));
+    assert_eq!((&visitor["x"], &visitor["z"], &visitor["left"]), (&json!(5.0), &json!(-5.3), &Value::Null));
+
+    hub.feeds[0].world.state().apply_play(pk::remove_entities(&[3]));
+    let left = entities(&mut lines).await?;
+    assert_eq!(left["add"][0]["id"], visitor["id"]);
+    assert!(left["add"][0]["left"].as_u64().is_some_and(|t| now() - t as u32 <= 5));
+    server.abort();
+    m.finish()?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn host_allowlist_covers_reads_streams_assets_and_edits() -> Result<()> {
     let mut f = Fixture::new()?;
     f.cfg.map.listen = "local.map.test:25568".into();
@@ -409,7 +459,12 @@ async fn host_allowlist_covers_reads_streams_assets_and_edits() -> Result<()> {
     f.dimension(&tx)?;
     m.finish()?;
     let (m, _tx) = f.start()?;
-    let router = http::router(m.clone(), Arc::new(Hub::new(&f.cfg, None, None)), tokio::sync::watch::channel(vec![]).1);
+    let router = http::router(
+        m.clone(),
+        Arc::new(Hub::new(&f.cfg, None, None)),
+        tokio::sync::watch::channel(vec![]).1,
+        tokio::sync::watch::channel(Default::default()).1,
+    );
     let pins = format!("/api/w/{}/{DIR}/markers", f.world);
     let peer = ConnectInfo("127.0.0.1:1234".parse::<SocketAddr>()?);
     for (method, path) in [
@@ -447,7 +502,8 @@ async fn lagged_stream_requests_resync() -> Result<()> {
     let f = Fixture::new()?;
     let (m, _tx) = f.start()?;
     let (_pose, subject) = tokio::sync::watch::channel(vec![]);
-    let router = http::router(m.clone(), Arc::new(Hub::new(&f.cfg, None, None)), subject);
+    let (_scene, scene) = tokio::sync::watch::channel(Default::default());
+    let router = http::router(m.clone(), Arc::new(Hub::new(&f.cfg, None, None)), subject, scene);
     let mut body =
         router.oneshot(Request::builder().uri("/api/events").header("host", "localhost").body(Body::empty())?).await?.into_body();
     for _ in 0..129 {
@@ -574,7 +630,12 @@ async fn structures_use_an_independent_reader() -> Result<()> {
     let (m, tx) = f.start()?;
     f.chunk(Some(&tx), 0, 0, 1, Bytes::new())?;
     m.finish()?;
-    let router = http::router(m.clone(), Arc::new(Hub::new(&f.cfg, None, None)), tokio::sync::watch::channel(vec![]).1);
+    let router = http::router(
+        m.clone(),
+        Arc::new(Hub::new(&f.cfg, None, None)),
+        tokio::sync::watch::channel(vec![]).1,
+        tokio::sync::watch::channel(Default::default()).1,
+    );
     let (ready, locked) = tokio::sync::oneshot::channel();
     let (release, wait) = mpsc::channel::<()>();
     let hold = std::thread::spawn(move || {
