@@ -366,6 +366,9 @@ legend {
 #zoom button:last-child {
   border-bottom: 0;
 }
+#zoom #layers-toggle {
+  display: none;
+}
 #readout {
   left: var(--gap);
   right: var(--gap);
@@ -436,7 +439,9 @@ legend {
   margin: 0 0 2px;
   font-size: 17px;
   font-style: italic;
-  text-transform: capitalize;
+}
+#card h3.kind::first-letter {
+  text-transform: uppercase;
 }
 #card p {
   margin: 0 0 6px;
@@ -585,8 +590,17 @@ body.embed #readout {
     width: calc(100vw - 2 * var(--gap) - 48px);
   }
   #layers {
-    width: 150px;
-    font-size: 14px;
+    display: none;
+    right: calc(var(--gap) + 48px);
+    top: auto;
+    bottom: calc(var(--gap) + 44px);
+    z-index: 2;
+  }
+  body.layers-open #layers {
+    display: block;
+  }
+  #zoom #layers-toggle {
+    display: grid;
   }
   #readout #seen,
   #readout #bar {

@@ -367,7 +367,7 @@ function select(hit: Hit | null, fly = false): void {
   const body: Node[] = [];
   if (hit.type === "structure") {
     const s = hit.item;
-    body.push(el("h3", { textContent: label(s.kind) }));
+    body.push(el("h3", { className: "kind", textContent: label(s.kind) }));
     const facts = [s.detail && label(s.detail), s.chunks > 1 && `across ${s.chunks} chunks`].filter(Boolean).join(", ");
     if (facts) body.push(el("p", { textContent: facts }));
   } else if (hit.type === "marker") {
@@ -619,6 +619,7 @@ document.addEventListener("pointerdown", (e) => {
 $("zoom-in").onclick = () => setCamera(zoomAt(camera, size, size.w / 2, size.h / 2, 1.6), { keepFollow: follow });
 $("zoom-out").onclick = () => setCamera(zoomAt(camera, size, size.w / 2, size.h / 2, 1 / 1.6), { keepFollow: follow });
 $("zoom-fit").onclick = fit;
+$("layers-toggle").onclick = (e) => (e.currentTarget as HTMLElement).setAttribute("aria-expanded", String(document.body.classList.toggle("layers-open")));
 
 for (const r of document.querySelectorAll<HTMLInputElement>('input[name="layer"]')) {
   r.onchange = () => {
@@ -649,6 +650,7 @@ function setFollow(on: boolean): void {
   }
 }
 $<HTMLInputElement>("opt-follow").onchange = (e) => setFollow((e.target as HTMLInputElement).checked);
+$<HTMLInputElement>("opt-follow").checked = follow;
 $("embed").onclick = (e) => copy(`<iframe src="${location.origin}${location.pathname}?embed${formatHash(dim, camera)}" width="800" height="500" style="border:0" loading="lazy" title="World map"></iframe>`, e.currentTarget as HTMLButtonElement);
 
 const tabs: Record<Tab, HTMLElement> = { found: $("tab-found"), pins: $("tab-pins"), explore: $("tab-explore") };
@@ -692,6 +694,8 @@ async function start(): Promise<void> {
     full.href = location.pathname + location.hash;
   }
   resize();
+  // on a phone the map comes first: the legend starts folded
+  if (size.w <= 720) $("fold").click();
   requestAnimationFrame(frame);
   try {
     info = await api.info();

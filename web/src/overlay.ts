@@ -64,6 +64,8 @@ export interface Scene {
 }
 export type Hit = { type: "structure"; item: Structure } | { type: "marker"; item: Marker } | { type: "cell"; item: Cell } | { type: "subject"; item: Subject };
 
+/** Canvas text can't read CSS variables, so the map's lettering face is repeated here. */
+const SERIF = '"Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", "URW Palladio L", P052, Georgia, serif';
 const INK = "#2b2118";
 const PAPER = "#f1e8cf";
 
@@ -138,7 +140,7 @@ export class Overlay {
       ctx.strokeRect(Math.round(px) + 0.5, Math.round(py) + 0.5, cell, cell);
       ctx.setLineDash([]);
       // the part of the cell a structure can start in
-      ctx.fillStyle = c.found ? "rgba(122, 90, 30, 0.20)" : done ? "rgba(43, 33, 24, 0.10)" : "rgba(179, 38, 30, 0.16)";
+      ctx.fillStyle = c.found ? "rgba(122, 90, 30, 0.20)" : done ? "rgba(43, 33, 24, 0.10)" : "rgba(179, 38, 30, 0.09)";
       ctx.fillRect(px, py, area, area);
       ctx.strokeStyle = c.found ? "rgba(122, 90, 30, 0.9)" : done ? "rgba(43, 33, 24, 0.45)" : "rgba(179, 38, 30, 0.85)";
       ctx.strokeRect(Math.round(px) + 0.5, Math.round(py) + 0.5, area, area);
@@ -155,7 +157,7 @@ export class Overlay {
         this.hits.push({ x: qx, y: qy, r: 10, hit: { type: "cell", item: c } });
       }
       if (area > 64) {
-        ctx.font = "italic 13px var(--serif, Georgia, serif)";
+        ctx.font = `italic 13px ${SERIF}`;
         ctx.fillStyle = "rgba(20, 14, 8, 0.85)";
         ctx.textBaseline = "top";
         const text = c.found ? "found" : c.candidate_known === true ? "spot seen" : c.candidate_known === false ? "not seen yet" : `${Math.round(share * 100)}% seen`;
@@ -213,7 +215,7 @@ export class Overlay {
       if (px < -80 || py < -30 || px > s.size.w + 80 || py > s.size.h + 40) continue;
       const chosen = s.selected?.type === "marker" && s.selected.item.id === m.id;
       this.pin(s, m.x, m.z, m.color || "#b3261e", m.label, chosen);
-      this.hits.push({ x: px, y: py - 11, r: 13, hit: { type: "marker", item: m } });
+      this.hits.push({ x: px + 6, y: py - 16, r: 16, hit: { type: "marker", item: m } });
     }
   }
   /** A map pin: a banner on a short pole, with its name set like a place name. */
@@ -224,14 +226,14 @@ export class Overlay {
     ctx.strokeStyle = INK;
     ctx.beginPath();
     ctx.moveTo(px, py);
-    ctx.lineTo(px, py - 22);
+    ctx.lineTo(px, py - 28);
     ctx.stroke();
     ctx.beginPath();
-    ctx.moveTo(px + 1, py - 22);
-    ctx.lineTo(px + 15, py - 22);
-    ctx.lineTo(px + 11, py - 16.5);
-    ctx.lineTo(px + 15, py - 11);
-    ctx.lineTo(px + 1, py - 11);
+    ctx.moveTo(px + 1, py - 28);
+    ctx.lineTo(px + 20, py - 28);
+    ctx.lineTo(px + 15, py - 21);
+    ctx.lineTo(px + 20, py - 14);
+    ctx.lineTo(px + 1, py - 14);
     ctx.closePath();
     ctx.fillStyle = colour;
     ctx.fill();
@@ -243,14 +245,14 @@ export class Overlay {
     ctx.fillStyle = INK;
     ctx.fill();
     if (text) {
-      ctx.font = "italic 600 14px var(--serif, Georgia, serif)";
+      ctx.font = `italic 600 14px ${SERIF}`;
       ctx.textBaseline = "middle";
       ctx.lineWidth = 3.5;
       ctx.lineJoin = "round";
       ctx.strokeStyle = "rgba(241, 232, 207, 0.92)";
-      ctx.strokeText(text, px + 20, py - 16);
+      ctx.strokeText(text, px + 26, py - 20);
       ctx.fillStyle = INK;
-      ctx.fillText(text, px + 20, py - 16);
+      ctx.fillText(text, px + 26, py - 20);
     }
   }
 
@@ -274,7 +276,7 @@ export class Overlay {
     ctx.strokeStyle = INK;
     ctx.stroke();
     ctx.restore();
-    ctx.font = "600 13px var(--serif, Georgia, serif)";
+    ctx.font = `600 13px ${SERIF}`;
     ctx.textBaseline = "middle";
     ctx.lineWidth = 3.5;
     ctx.lineJoin = "round";

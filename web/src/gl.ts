@@ -86,7 +86,7 @@ void main() {
   int tint = int(pal.a * 255.0 + 0.5);
   vec3 c = pal.rgb;
   if (tint == 1) c *= texelFetch(uBiomes, ivec2(biome, 0), 0).rgb * 1.32;
-  if (tint == 2) c *= texelFetch(uBiomes, ivec2(biome, 1), 0).rgb * 1.42;
+  if (tint == 2) c *= texelFetch(uBiomes, ivec2(biome, 1), 0).rgb * 1.3;
   if (tint == 1 || tint == 2) c = mix(vec3(dot(c, vec3(0.3, 0.59, 0.11))), c, 0.82);
   if (t.r == 0u && depth == 0.0) c = vec3(0.05, 0.05, 0.08); // the void
 
