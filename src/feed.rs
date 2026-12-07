@@ -45,6 +45,7 @@ pub async fn run(hub: Arc<Hub>, cfg: FeedConfig) {
                     Ok(()) => "the feed closed".to_string(),
                     Err(e) => format!("feed error: {e}"),
                 };
+                tracing::info!("{reason}; reconnecting");
                 hub.on_feed_lost(&reason);
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }

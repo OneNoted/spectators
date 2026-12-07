@@ -125,7 +125,7 @@ Each packet is compressed once and shared by every spectator, so extra spectator
 
 ### At a million chunks
 
-Two synthetic benchmarks build a world of 1,000,000 chunks (1024 region files) on one desktop NVMe drive. Run them with `cargo run --release -p spectators-archive --example bench` and `mise run map:bench`.
+Two synthetic benchmarks build a world of 1,000,000 chunks (1024 region files) on one desktop NVMe drive. Run them with `cargo run --release -p spectators-archive --example archive_bench` and `mise run map:bench`.
 
 | Archive, 6.5 KB payloads, fsync on | |
 |---|---|
