@@ -85,6 +85,9 @@ pub struct Settings {
     pub session_server: String,
 }
 
+/// How many connections may be logging in at once.
+const ADMISSIONS: usize = 32;
+
 pub struct Hub {
     pub settings: Settings,
     pub access: Access,
@@ -95,6 +98,8 @@ pub struct Hub {
     pub members: Mutex<BTreeMap<u64, Member>>,
     pub lobby: PlayerSpace,
     pub waiting: PlayerSpace,
+    /// One permit per connection that is still logging in.
+    pub admission: Arc<tokio::sync::Semaphore>,
     pub verifications: Arc<tokio::sync::Semaphore>,
     pub saved: Arc<Mutex<Option<Saved>>>,
     archive: Option<Arc<Archive>>,
@@ -165,6 +170,7 @@ impl Hub {
             members: Mutex::new(BTreeMap::new()),
             lobby: Space::new(Players::new(2), 4096),
             waiting: Space::new(Players::new(2), 4096),
+            admission: Arc::new(tokio::sync::Semaphore::new(ADMISSIONS)),
             verifications: Arc::new(tokio::sync::Semaphore::new(4)),
             saved,
             archive,
@@ -534,6 +540,25 @@ impl Hub {
     }
     pub fn watching(&self) -> Vec<String> {
         self.members.lock().unwrap().values().map(|m| m.name.clone()).collect()
+    }
+    /// Everyone who is logged in, with where they are. A restart drops all of them, wherever that is.
+    pub fn connected(&self) -> Vec<String> {
+        let members: Vec<_> = self.members.lock().unwrap().iter().map(|(&sid, m)| (sid, m.name.clone(), m.standing)).collect();
+        members
+            .into_iter()
+            .map(|(sid, name, standing)| {
+                let feed = self.feeds.iter().find(|f| f.watchers.has(sid));
+                match (feed, standing) {
+                    (Some(feed), _) => format!("{name} (watching {})", feed.label()),
+                    (None, Standing::Pending) => format!("{name} (waiting for approval)"),
+                    (None, _) => format!("{name} (in the lobby)"),
+                }
+            })
+            .collect()
+    }
+    /// Connections that have not finished logging in yet, server-list pings included.
+    pub fn connecting(&self) -> usize {
+        ADMISSIONS - self.admission.available_permits()
     }
     pub fn pending(&self) -> Vec<String> {
         self.members.lock().unwrap().values().filter(|m| m.standing == Standing::Pending).map(|m| m.name.clone()).collect()
