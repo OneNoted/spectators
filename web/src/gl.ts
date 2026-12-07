@@ -75,7 +75,9 @@ vec3 ramp(float t, vec3 a, vec3 b, vec3 c, vec3 d) {
   return t < 1.0 ? mix(a, b, t) : t < 2.0 ? mix(b, c, t - 1.0) : mix(c, d, t - 2.0);
 }
 void main() {
-  ivec2 p = ivec2(vUv * float(${TILE}));
+  // A pixel centre that lands exactly on the tile's far edge would read past the texture, and that
+  // reads as the void: a dark line one pixel wide along the edge.
+  ivec2 p = min(ivec2(vUv * float(${TILE})), ivec2(${TILE - 1}));
   uvec4 t = texelFetch(uTile, p, 0);
   if (t.r == 65535u) discard;
   int h = int(t.g) - (t.g > 32767u ? 65536 : 0);
