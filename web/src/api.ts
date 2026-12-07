@@ -39,6 +39,8 @@ export interface Info {
   can_edit: boolean;
   /** The address spectators join in Minecraft, if the map is to say so. */
   join: string | null;
+  /** Where a player's head comes from, with `{uuid}` where their id goes. */
+  heads: string | null;
 }
 export interface Blocks {
   names: string[];
@@ -88,6 +90,8 @@ export interface Subject {
   world: string;
   dimension: string;
   name: string;
+  /** Their profile id, while they are live. */
+  uuid?: string;
   x: number;
   y: number;
   z: number;

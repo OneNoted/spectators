@@ -360,6 +360,12 @@ input[type="checkbox"] {
   border-radius: 50%;
   background: radial-gradient(var(--mark-player) 0 2px, transparent 2.5px);
 }
+.places .who.face {
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  image-rendering: pixelated;
+}
 .places .who.away {
   opacity: 0.5;
 }

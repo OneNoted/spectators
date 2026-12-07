@@ -29,9 +29,17 @@ fn kind(id: i32) -> Option<(&'static str, &'static str)> {
     Some((name, class?))
 }
 
+/// A profile id as it is written: `8-4-4-4-12` hex digits.
+pub fn dashed(uuid: u128) -> String {
+    let h = format!("{uuid:032x}");
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+}
+
 /// One entity on the map.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Seen {
+    /// A player's profile id, for their head; creatures and things have none worth telling.
+    pub uuid: Option<u128>,
     pub world: Arc<str>,
     pub dimension: Arc<str>,
     pub kind: &'static str,
@@ -93,6 +101,7 @@ impl Tracker {
                     continue;
                 }
                 scene.entry(who).or_insert_with(|| Seen {
+                    uuid: (class == "player").then_some(s.uuid),
                     world: view.world.clone(),
                     dimension: view.dimension.clone(),
                     kind,
@@ -168,7 +177,7 @@ impl Told {
                     self.next = self.next.max(id + 1);
                     self.known.insert(who.clone(), (id, at, card));
                     add.push(json!({
-                        "id": id, "world": &*e.world, "dimension": &*e.dimension, "kind": e.kind, "class": e.class,
+                        "id": id, "uuid": e.uuid.map(dashed), "world": &*e.world, "dimension": &*e.dimension, "kind": e.kind, "class": e.class,
                         "name": e.name, "x": x, "y": y, "z": z, "by": &*e.by, "left": e.left,
                     }));
                 }
@@ -197,6 +206,18 @@ mod tests {
     }
     fn player(uuid: u128, x: f64) -> Sighting {
         Sighting { uuid, kind: entity_type::PLAYER, name: Some(format!("player-{uuid}")), at: [x, 64.0, 0.0] }
+    }
+
+    #[test]
+    fn players_are_told_with_their_profile_id_and_nothing_else_is() {
+        assert_eq!(dashed(0x069a79f4_44e9_4726_a5be_fca90e38aaf5), "069a79f4-44e9-4726-a5be-fca90e38aaf5");
+        let mut t = Tracker::default();
+        let zombie = Sighting { uuid: 9, kind: ZOMBIE, name: None, at: [0.0; 3] };
+        let scene = t.settle(vec![view("bot-a", vec![player(3, 7.0), zombie])], &nobody(), 100);
+        assert_eq!((scene[&who(3)].uuid, scene[&who(9)].uuid), (Some(3), None));
+        let told = Told::default().delta(&scene).unwrap();
+        let ids: Vec<_> = told["add"].as_array().unwrap().iter().filter_map(|e| e["uuid"].as_str()).collect();
+        assert_eq!(ids, ["00000000-0000-0000-0000-000000000003"]);
     }
 
     #[test]

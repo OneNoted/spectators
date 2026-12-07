@@ -406,7 +406,7 @@ fn subject(feed: &Feed) -> Option<Value> {
     }
     let p = w.pose?;
     Some(
-        json!({"world":&**w.terrain.world()?,"dimension":dir(&w.dimension),"name":feed.name.as_ref().unwrap_or(&w.subject.as_ref()?.username),"x":p.x,"y":p.y,"z":p.z,"yaw":p.yaw,"live":true}),
+        json!({"world":&**w.terrain.world()?,"dimension":dir(&w.dimension),"name":feed.name.as_ref().unwrap_or(&w.subject.as_ref()?.username),"uuid":live::dashed(w.subject.as_ref()?.uuid),"x":p.x,"y":p.y,"z":p.z,"yaw":p.yaw,"live":true}),
     )
 }
 async fn events(State(a): State<App>) -> impl IntoResponse {
@@ -470,9 +470,18 @@ async fn theme(State(a): State<App>, Path(file): Path<String>) -> Reply<Response
     Ok(r)
 }
 
+/// The scheme and host of an `https://` or `http://` address, as a content security policy names it.
+fn origin(url: &str) -> Option<&str> {
+    let after = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let host = after.split(['/', '?', '#']).next().filter(|h| !h.is_empty())?;
+    host.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
+        .then(|| &url[..url.len() - after.len() + host.len()])
+}
+
 type Asset = (&'static str, &'static str, &'static str, &'static [u8]);
 const ASSETS: &[Asset] = include!(concat!(env!("OUT_DIR"), "/map_assets.rs"));
-async fn asset(uri: Uri, h: HeaderMap) -> Reply<Response> {
+async fn asset(State(a): State<App>, uri: Uri, h: HeaderMap) -> Reply<Response> {
     let name = uri.path().trim_start_matches('/');
     let name = if name.is_empty() { "index.html" } else { name };
     let &(_, mime, tag, data) = ASSETS.iter().find(|f| f.0 == name).ok_or_else(missing)?;
@@ -489,10 +498,12 @@ async fn asset(uri: Uri, h: HeaderMap) -> Reply<Response> {
     r.headers_mut().insert(header::ETAG, tag.parse().unwrap());
     r.headers_mut().insert(header::CACHE_CONTROL, "no-cache".parse().unwrap());
     if name == "index.html" {
-        r.headers_mut().insert(
-            header::CONTENT_SECURITY_POLICY,
-            "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:".parse().unwrap(),
-        );
+        // heads are pictures from wherever `[map] heads` points
+        let heads = a.map.cfg.heads.as_deref().and_then(origin).unwrap_or_default();
+        let policy = format!("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: {heads}");
+        if let Ok(policy) = policy.trim_end().parse() {
+            r.headers_mut().insert(header::CONTENT_SECURITY_POLICY, policy);
+        }
     }
     Ok(r)
 }
@@ -606,5 +617,19 @@ pub async fn serve(listener: tokio::net::TcpListener, map: Arc<Map>, hub: Arc<Hu
     tokio::select! {
         r=axum::serve(listener,app.into_make_service_with_connect_info::<SocketAddr>())=>Ok(r?),
         ()=poll=>Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::origin;
+
+    #[test]
+    fn a_policy_names_only_the_origin_of_where_heads_come_from() {
+        assert_eq!(origin("https://heads.example.org/face/{uuid}?width=64"), Some("https://heads.example.org"));
+        assert_eq!(origin("http://127.0.0.1:9000/face/{uuid}"), Some("http://127.0.0.1:9000"));
+        // nothing that could add a directive of its own, and nothing that isn't a web address
+        assert_eq!(origin("https://heads.example.org; script-src *"), None);
+        assert_eq!((origin("heads.example.org/face"), origin("https://"), origin("data:image/png;base64,")), (None, None, None));
     }
 }

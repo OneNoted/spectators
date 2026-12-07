@@ -44,6 +44,47 @@ export function restyle(): void {
   }
   look.face = css.getPropertyValue("--font-sans").trim() || look.face;
 }
+/** Players' heads, as pictures from the address the server names (`[map] heads`). A head that
+ * hasn't arrived, or never will, leaves the plain mark in its place. */
+let headsFrom: string | null = null;
+let onHead = (): void => {};
+const heads = new Map<string, HTMLImageElement | null>();
+/** Where heads come from, and what to call when one arrives (the map draws again). */
+export function useHeads(template: string | null, arrived: () => void): void {
+  headsFrom = template;
+  onHead = arrived;
+}
+/** The address of a player's head, if heads are on. */
+export const headUrl = (uuid: string | null | undefined): string | null => (headsFrom && uuid ? headsFrom.replace("{uuid}", encodeURIComponent(uuid)) : null);
+function head(uuid: string | null | undefined): HTMLImageElement | null {
+  const url = headUrl(uuid);
+  if (!url || !uuid) return null;
+  const known = heads.get(uuid);
+  if (known !== undefined) return known?.complete && known.naturalWidth ? known : null;
+  const img = new Image();
+  img.onload = () => onHead();
+  img.onerror = () => heads.set(uuid, null);
+  img.src = url;
+  heads.set(uuid, img);
+  return null;
+}
+/** A head as a small square picture with a dark edge, and a ring when chosen. */
+function drawHead(ctx: CanvasRenderingContext2D, img: HTMLImageElement, px: number, py: number, side: number, ring: string | null): void {
+  const [x, y] = [Math.round(px - side / 2), Math.round(py - side / 2)];
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(img, x, y, side, side);
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = look.ink;
+  ctx.strokeRect(x - 0.75, y - 0.75, side + 1.5, side + 1.5);
+  if (ring) {
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = ring;
+    ctx.strokeRect(x - 3, y - 3, side + 6, side + 6);
+  }
+  ctx.restore();
+}
 /** A colour of the look, see-through. */
 const faint = (colour: string, alpha: number): string => `color-mix(in srgb, ${colour} ${Math.round(alpha * 100)}%, transparent)`;
 /** Which of the marks' colours a structure's glyph takes: player-made, a place people live, a place that bites. */
@@ -373,9 +414,12 @@ export class Overlay {
     ctx.lineWidth = 3.5;
     ctx.lineJoin = "round";
     ctx.strokeStyle = faint(look.ink, 0.9);
-    ctx.strokeText(p.name, px + 14, py);
+    const face = head(p.uuid);
+    if (face) drawHead(ctx, face, px + 22, py, 16, null);
+    const at = face ? px + 35 : px + 14;
+    ctx.strokeText(p.name, at, py);
     ctx.fillStyle = p.live ? look.paper : look.thing;
-    ctx.fillText(p.name, px + 14, py);
+    ctx.fillText(p.name, at, py);
     this.hits.push({ x: px, y: py, r: 13, hit: { type: "subject", item: p } });
   }
 
@@ -392,6 +436,24 @@ export class Overlay {
       const chosen = s.selected?.type === "entity" && s.selected.item === e;
       const away = e.left !== null;
       const hollow = e.class !== "player" && s.below(e) > 0;
+      const face = e.class === "player" ? head(e.uuid) : null;
+      if (face) {
+        ctx.save();
+        if (away) ctx.globalAlpha = 0.62;
+        drawHead(ctx, face, px, py, 16, chosen ? look.paper : null);
+        const text = away ? `${e.name ?? "player"}, seen ${age(s.now - e.left!)}` : (e.name ?? "player");
+        ctx.font = `600 13px ${look.face}`;
+        ctx.textBaseline = "middle";
+        ctx.lineWidth = 3.5;
+        ctx.lineJoin = "round";
+        ctx.strokeStyle = faint(look.ink, 0.9);
+        ctx.strokeText(text, px + 14, py);
+        ctx.fillStyle = look.paper;
+        ctx.fillText(text, px + 14, py);
+        ctx.restore();
+        this.hits.push({ x: px, y: py, r: 12, hit: { type: "entity", item: e } });
+        continue;
+      }
       ctx.save();
       if (away) ctx.globalAlpha = 0.62;
       ctx.beginPath();
