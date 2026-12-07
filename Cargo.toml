@@ -33,11 +33,13 @@ toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # online-mode authentication
-aes = "0.8"
+aes = "0.9"
 rand = "0.10"
 rsa = { version = "0.10", features = ["pkcs1v15"] }
 sha1 = "0.11"
-ureq = { version = "2", features = ["json"] }
+# TLS through rustls with ring, as before ureq 3: its default (aws-lc) needs CMake and a C toolchain.
+ureq = { version = "3", default-features = false, features = ["json", "rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [profile.release]
 lto = "thin"

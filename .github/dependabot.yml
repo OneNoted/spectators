@@ -39,6 +39,8 @@ updates:
       - dependency-name: mineflayer
       - dependency-name: prismarine-chunk
       - dependency-name: prismarine-physics
+      # shared with mineflayer, which is still on 0.1
+      - dependency-name: vec3
     groups:
       bot:
         update-types: [minor, patch]
