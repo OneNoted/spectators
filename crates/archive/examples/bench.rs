@@ -88,7 +88,7 @@ fn latency(label: &str, dim: &Dimension, count: usize) -> io::Result<()> {
 }
 
 fn open(root: &Path, sync: bool, open_regions: usize) -> io::Result<Archive> {
-    Archive::open(root, Options { cache_bytes: 0, sync, open_regions, ..Default::default() })
+    Archive::open(root, Options { cache_bytes: 0, max_pending_bytes: usize::MAX, sync, open_regions, ..Default::default() })
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -139,6 +139,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let flush = Instant::now();
     archive.flush()?;
     let flushed = flush.elapsed();
+    assert_eq!(archive.stats().dropped, 0);
     let elapsed = start.elapsed().as_secs_f64();
     let size = disk_size(root)?;
     let regions = dim.regions()?;
@@ -189,6 +190,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         pace(&archive, n);
     }
     archive.flush()?;
+    assert_eq!(archive.stats().dropped, 0);
     println!(
         "rewrite {fifth} bases + {fifth} patches: {:.3} s  {} compactions  {} final disk B",
         start.elapsed().as_secs_f64(),

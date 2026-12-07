@@ -158,7 +158,7 @@ export class Overlay {
         ctx.font = "italic 13px var(--serif, Georgia, serif)";
         ctx.fillStyle = "rgba(20, 14, 8, 0.85)";
         ctx.textBaseline = "top";
-        const text = c.found ? "found" : c.candidate_known === true ? "seen, nothing here" : c.candidate_known === false ? "not seen yet" : `${Math.round(share * 100)}% seen`;
+        const text = c.found ? "found" : c.candidate_known === true ? "spot seen" : c.candidate_known === false ? "not seen yet" : `${Math.round(share * 100)}% seen`;
         ctx.fillText(text, px + 6, py + 5);
       }
       if (!c.candidate) this.hits.push({ x: px + area / 2, y: py + area / 2, r: Math.max(8, area / 2), hit: { type: "cell", item: c } });

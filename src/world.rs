@@ -152,6 +152,8 @@ pub enum Live {
     Chunk(i32, i32),
     /// an update for a cached chunk
     Patch(i32, i32, Pkt),
+    /// the subject unloaded a chunk: from now on it is only as fresh as the archive
+    Forgot(i32, i32),
     /// the subject respawned: forward these, then re-place spectators
     Respawn {
         packets: Vec<Pkt>,
@@ -356,12 +358,13 @@ impl World {
                 }
                 _ => Live::Drop,
             },
-            P::FORGET_LEVEL_CHUNK => {
-                if let (Ok(z), Ok(x)) = (r.i32(), r.i32()) {
+            P::FORGET_LEVEL_CHUNK => match (r.i32(), r.i32()) {
+                (Ok(z), Ok(x)) => {
                     self.terrain.forget(&self.dimension, x, z);
+                    Live::Forgot(x, z)
                 }
-                Live::Drop
-            }
+                _ => Live::Drop,
+            },
             P::BLOCK_UPDATE | P::BLOCK_ENTITY_DATA => match r.i64() {
                 Ok(v) => self.patch(((v >> 38) as i32) >> 4, (((v << 26) >> 38) as i32) >> 4, p),
                 Err(_) => Live::Drop,
@@ -515,7 +518,10 @@ impl World {
         let bodies = || self.config.iter().filter(|p| p.id() == C::REGISTRY_DATA).map(|p| p.body());
         let biomes = bodies().find_map(registry::biomes).unwrap_or_default();
         let types = bodies().find_map(registry::dimension_types).unwrap_or_default();
-        let info = usize::try_from(dimension_type).ok().and_then(|i| types.get(i)).and_then(|(name, info)| info.or_else(|| registry::vanilla_dimension(name)));
+        let info = usize::try_from(dimension_type)
+            .ok()
+            .and_then(|i| types.get(i))
+            .and_then(|(name, info)| info.or_else(|| registry::vanilla_dimension(name)));
         let info = info.or_else(|| registry::vanilla_dimension(&self.dimension)).or_else(|| registry::vanilla_dimension("overworld"));
         if let Some(info) = info {
             self.terrain.describe(&self.dimension, info, biomes);

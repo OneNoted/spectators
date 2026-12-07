@@ -1,5 +1,5 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -72,6 +72,53 @@ fn read_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
     Ok(())
 }
 
+// False headers can claim overlapping multi-gigabyte payloads. Keep one prefix CRC per
+// 64 KiB (at most 224 KiB of checkpoints) so each candidate needs at most two partial blocks.
+struct ScanCrc<'a> {
+    file: &'a File,
+    origin: u64,
+    prefixes: Vec<u32>,
+    buf: Vec<u8>,
+}
+
+impl ScanCrc<'_> {
+    fn prefix(&mut self, pos: u64) -> io::Result<u32> {
+        let block = self.buf.len() as u64;
+        let index = ((pos - self.origin) / block) as usize;
+        while self.prefixes.len() <= index {
+            let previous = self.prefixes.len() - 1;
+            read_at(self.file, &mut self.buf, self.origin + previous as u64 * block)?;
+            let mut crc = Hasher::new_with_initial(self.prefixes[previous]);
+            crc.update(&self.buf);
+            self.prefixes.push(crc.finalize());
+        }
+        let start = self.origin + index as u64 * block;
+        let tail = &mut self.buf[..(pos - start) as usize];
+        read_at(self.file, tail, start)?;
+        let mut crc = Hasher::new_with_initial(self.prefixes[index]);
+        crc.update(tail);
+        Ok(crc.finalize())
+    }
+
+    fn matches(&mut self, h: &[u8], start: u64, size: usize) -> io::Result<bool> {
+        let header = crc32fast::hash(&h[..15]);
+        let crc = if size <= self.buf.len() {
+            let data = &mut self.buf[..size];
+            read_at(self.file, data, start)?;
+            let mut crc = Hasher::new_with_initial(header);
+            crc.update(data);
+            crc.finalize()
+        } else {
+            // Replace the file prefix before the payload with the record header. CRC
+            // combination shifts their XOR by the payload length before XORing the end CRC.
+            let mut crc = Hasher::new_with_initial(self.prefix(start)? ^ header);
+            crc.combine(&Hasher::new_with_initial_len(self.prefix(start + size as u64)?, size as u64));
+            crc.finalize()
+        };
+        Ok(crc == u32_at(h, 15))
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Slot {
     pub base_off: u32,
@@ -124,8 +171,8 @@ impl Disk {
 
     pub fn open(path: &Path, create: bool, sync: bool) -> io::Result<(Option<Self>, u64)> {
         let tmp = path.with_extension("spr.tmp");
-        match fs::remove_file(tmp) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        match fs::remove_file(&tmp) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => tracing::debug!(?tmp, %e, "could not remove stale archive temp file"),
             _ => {}
         }
         let file = match OpenOptions::new().read(true).write(true).create(create).open(path) {
@@ -145,34 +192,7 @@ impl Disk {
         let valid = disk.decode(&h, len);
         let mut recovered = 0;
         if !valid || disk.end != len {
-            let file = disk.writer.clone();
-            let mut reader = &*file;
-            reader.seek(SeekFrom::Start(disk.end))?;
-            let mut scratch = vec![0; 64 * 1024];
-            while len - disk.end >= RECORD as u64 {
-                let mut h = [0; RECORD];
-                reader.read_exact(&mut h)?;
-                let n = u32_at(&h, 11);
-                let next = disk.end + RECORD as u64 + n as u64;
-                let id = u16_at(&h, 3) as usize;
-                if u16_at(&h, 0) != 0x5243 || !matches!(h[2], BASE | PATCHES) || id >= SLOTS || next > len || next > LIMIT {
-                    break;
-                }
-                let mut crc = Hasher::new();
-                crc.update(&h[..15]);
-                let mut left = n as usize;
-                while left > 0 {
-                    let take = left.min(scratch.len());
-                    reader.read_exact(&mut scratch[..take])?;
-                    crc.update(&scratch[..take]);
-                    left -= take;
-                }
-                if crc.finalize() != u32_at(&h, 15) {
-                    break;
-                }
-                disk.apply(id, h[2], u16_at(&h, 5), u32_at(&h, 7), n);
-                recovered += 1;
-            }
+            recovered = disk.recover(len.min(LIMIT), !valid)?;
             disk.writer.set_len(disk.end)?;
             if sync {
                 disk.writer.sync_data()?;
@@ -180,6 +200,54 @@ impl Disk {
             disk.header()?;
         }
         Ok((Some(disk), recovered))
+    }
+
+    fn recover(&mut self, limit: u64, resync: bool) -> io::Result<u64> {
+        let file = self.writer.clone();
+        let mut reader = io::BufReader::with_capacity(64 << 10, &*file);
+        let source = self.file.clone();
+        let mut crc = ScanCrc { file: &source, origin: self.end, prefixes: vec![0], buf: vec![0; 64 << 10] };
+        let mut pos = self.end;
+        reader.seek(SeekFrom::Start(pos))?;
+        let mut count = 0;
+        while pos + RECORD as u64 <= limit {
+            if resync {
+                let buf = reader.fill_buf()?;
+                if buf.is_empty() {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                let skip = buf.iter().position(|&b| b == b'C').unwrap_or(buf.len());
+                if skip != 0 {
+                    reader.consume(skip);
+                    pos += skip as u64;
+                    continue;
+                }
+            }
+            let mut h = [0; RECORD];
+            reader.read_exact(&mut h)?;
+            let size = u32_at(&h, 11);
+            let start = pos + RECORD as u64;
+            let id = u16_at(&h, 3) as usize;
+            if u16_at(&h, 0) == 0x5243
+                && matches!(h[2], BASE | PATCHES)
+                && id < SLOTS
+                && start + size as u64 <= limit
+                && crc.matches(&h, start, size as usize)?
+            {
+                self.dead += pos - self.end;
+                self.end = pos;
+                self.apply(id, h[2], u16_at(&h, 5), u32_at(&h, 7), size);
+                count += 1;
+                pos = self.end;
+                reader.seek_relative(size as i64)?;
+            } else if resync {
+                pos += 1;
+                reader.seek_relative(1 - RECORD as i64)?;
+            } else {
+                break;
+            }
+        }
+        Ok(count)
     }
 
     fn decode(&mut self, h: &[u8], len: u64) -> bool {
@@ -329,7 +397,7 @@ impl Disk {
         self.dead > (1 << 20).max((self.end - HEADER as u64).saturating_sub(self.dead) / 2)
     }
 
-    pub fn compact_to(&self, tmp: &Path) -> io::Result<Self> {
+    pub fn compact_to(&self, tmp: &Path) -> io::Result<(Self, Vec<usize>)> {
         let result = (|| {
             let file = OpenOptions::new().create(true).truncate(true).write(true).read(true).open(tmp)?;
             let mut dst = Self::empty(file, tmp)?;
@@ -338,18 +406,25 @@ impl Disk {
             out.seek(SeekFrom::Start(HEADER as u64))?;
             let mut ids: Vec<_> = (0..SLOTS).filter(|&i| self.slots[i].base_off != 0).collect();
             ids.sort_unstable_by_key(|&i| self.slots[i].base_off);
+            let mut damaged = Vec::new();
             for id in ids {
                 let s = self.slots[id];
-                let chunk = read_chunk(&self.file, id, s)?.ok_or(io::ErrorKind::InvalidData)?;
-                dst.record(&mut out, id, BASE, s.format, s.seen, &chunk.base)?;
-                if !chunk.patches.is_empty() {
-                    dst.record(&mut out, id, PATCHES, s.format, s.seen, &chunk.patches)?;
+                let base = read_payload(&self.file, id, s, false)?;
+                let patches = read_payload(&self.file, id, s, true)?;
+                if base.is_none() || patches.is_none() {
+                    damaged.push(id);
+                }
+                if let Some(base) = base {
+                    dst.record(&mut out, id, BASE, s.format, s.seen, &base)?;
+                    if let Some(p) = patches.filter(|p| !p.is_empty()) {
+                        dst.record(&mut out, id, PATCHES, s.format, s.seen, &p)?;
+                    }
                 }
             }
             out.flush()?;
             dst.header()?;
             f.sync_all()?;
-            Ok(dst)
+            Ok((dst, damaged))
         })();
         if result.is_err() {
             let _ = fs::remove_file(tmp);

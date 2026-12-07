@@ -4,6 +4,8 @@
 
 spectators is a small server that your friends join like any other. It has no world of its own. Instead it shows exactly what one player, the **subject**, sees: the terrain, mobs, other players, weather and chat, plus the subject walking around in their own skin. Spectators fly through it in spectator mode, ride along behind the subject's eyes, peek at their inventory, and wait on a floating island while the subject is offline.
 
+It also remembers. Every chunk the subject ever loads goes into a **world archive** on disk, so spectators can fly back to a cave from last week, and a **web map** shows everything that has been seen, what was found there, and where nobody has looked yet.
+
 Nothing a spectator does reaches the subject or the real server. It's a read-only window. It's built for Minecraft Java **26.3** (protocol 777).
 
 ```
@@ -11,7 +13,7 @@ Nothing a spectator does reaches the subject or the real server. It's a read-onl
                   (a player or a bot)                             (localhost:25566)
 ```
 
-A **tap** inside the subject's client streams the exact bytes the server sends it, plus a little live state (pose, health, inventory). spectators caches the world from that stream and serves it to everyone watching.
+A **tap** inside the subject's client streams the exact bytes the server sends it, plus a little live state (pose, health, inventory). spectators rebuilds the world from that stream, serves it to everyone watching, and archives the terrain for good.
 
 ## Spectate yourself in normal Minecraft
 
@@ -39,11 +41,45 @@ Set `enabled` to `false` to turn it off. If you change the address, update `[fee
 | `/follow` | Ride the subject's camera. Sneak to let go, or left-click any mob to follow it instead. |
 | `/inv` | Open the subject's live inventory: armor, offhand, main inventory and hotbar. |
 | `/status` | Toggle the sidebar showing health, food, position, dimension, held item and ping, with real game icons. |
-| Roam | Fly anywhere the subject has been. Every chunk it has seen is cached and saved to disk. |
+| Roam | Fly anywhere the subject has ever been. What it has loaded now is live; the rest comes from the [world archive](#the-world-archive), and the action bar says how old it is. |
 | Lobby | While the subject is offline, wait on a floating island in a frozen sunset. Walk, bounce on the slime pads, climb the parkour spiral, and bonk the other watchers. |
 | Chat | Spectator chat stays among the spectators. |
 
 It also mirrors entities, block changes, sounds, particles, boss bars, scoreboards, the tab list and the locator bar, with the subject marked in aqua. With online mode on, real Mojang accounts and skins are used.
+
+## The web map
+
+Open **http://127.0.0.1:25568** while the server runs.
+
+- **Everything seen, and nothing else.** Stored chunks are drawn as a shaded relief map. Land nobody has loaded stays blank parchment, so the edge of the known world is the edge of the drawing.
+- **Layers.** Terrain, height, biomes, and *last seen*, which colours the map by how long ago the subject was there.
+- **Places.** Structures are recognised from what's in the stored chunks: villages by their bells, libraries by their bookshelves, spawners with their mob, strongholds, trial chambers, ancient cities, portals, geodes, bases and more. Click one to fly the view there or copy its coordinates. The rules are two small text files, [`poi.txt`](crates/atlas/data/poi.txt) and [`structures.txt`](crates/atlas/data/structures.txt).
+- **Pins.** Right-click (or press and hold) to drop a named banner. Pins are saved by the server and shared by everyone who opens the map.
+- **Explore.** Most structures generate on a grid: one candidate per cell, in a fixed corner of it (villages: one per 34×34 chunks, inside the first 26×26). The Explore tab draws that grid, shows how much of each cell's candidate area has been seen, and lists the nearest cells still worth a visit. Put the world seed in `[map] seed` and each cell shows the exact chunk instead.
+- **The player**, live, as an arrow. Tick *Follow the player* to keep them centred.
+- **Links and embedding.** The address bar always holds the current view (`#dimension/x/z/zoom`). Add `?pin=x,z,Label` to point at a spot, or `?embed` for a bare map to put in an iframe; *Copy embed code* writes the tag for you.
+
+The map listens on loopback. Whoever can reach it can see the whole stored world, so think before exposing it. Pins can be edited from the same computer; set `[map] edit_token` to allow it from elsewhere.
+
+Colours are the project's own hand-picked palette ([`assets/palette.txt`](assets/palette.txt)); no game textures are used or shipped. Point `[map] palette` at a file in the same format to change them.
+
+Tools can use the same data over HTTP: `GET /api/w/<world>/<dimension>/structures?near=x,z`, `.../explore?set=villages&near=x,z` and the rest are described in [`web/src/api.ts`](web/src/api.ts).
+
+## The world archive
+
+Every `level_chunk_with_light` packet the subject receives is kept exactly as the server sent it: block sections, biomes, block entities, heightmaps and light. Later block changes are kept alongside, one per block. Nothing is decoded or thrown away, so anything can be derived from it later, and sending an archived chunk to a spectator is one disk read.
+
+- **On disk:** `data/world/<world>/<dimension>/r.<x>.<z>.spr`, one file per 32×32 chunks, about 6.5 KB per chunk. A world is identified by the hashed seed the server sends.
+- **Lookup is O(1):** a region file starts with a table of its 1024 chunks. Nothing is loaded at startup; regions open when someone goes there, and a bounded number stay open.
+- **Memory is bounded:** only the chunks the subject has loaded right now are in memory, plus a small cache of recently read ones (`[archive] cache_mb`).
+- **The relay never waits for the disk:** the feed queues a write and moves on; a writer thread batches, syncs and compacts. Spectators' reads happen on their own, outside the lock the feed uses.
+- **Crash-safe:** records are append-only and checksummed. After a crash, a region replays its tail and drops anything torn; at most the last second of writes is lost.
+- **Compaction is local:** when half of a region file is superseded data, that one file is rewritten.
+- **Live wins:** a chunk the subject has loaded is always served from the live copy and replaces an archived one a spectator already has.
+
+The map's index (`data/map`) is derived from the archive and can be rebuilt with `spectators map reindex`. Pins live there too and survive a rebuild. `spectators map stats` shows what's stored.
+
+A terrain cache from an earlier version (`data/terrain`) is moved into the archive the next time the subject joins that world.
 
 ## Feeding it
 
@@ -79,7 +115,7 @@ Measured on a desktop with a mining bot on a busy server as the subject and thre
 | | |
 |---|---|
 | CPU, steady | about 0.3% of one core |
-| CPU, a spectator joining | about 15 ms (cached, pre-compressed chunks) |
+| CPU, a spectator joining | about 15 ms (pre-compressed chunks) |
 | Memory | about 20 MB resident |
 | Bandwidth per spectator | about 3 MiB of initial terrain, then live packets only |
 | Tap overhead in the subject | negligible: event-loop delay p99 5 ms, no stalls on joins |
@@ -117,7 +153,8 @@ Packets must be the exact bytes the server sent. mineflayer's protocol library r
 
 ```bash
 mise trust
-mise run setup       # build the Rust server
+mise run setup       # bundle the web map (Bun), then build the Rust server that embeds it
+mise run web:check   # type-check, test and bundle the web map
 mise run mod:build   # Java 25, Gradle wrapper, tests and a jar in feeders/fabric/build/libs
 mise run mod:test    # Fabric feeder tests
 mise run bot:setup   # install the patched dependencies for the bot checks
@@ -173,13 +210,18 @@ src/
   net.rs           framed, compressed, encrypted connections
   feed.rs          the link to the tap
   world.rs         the subject's world: what's cached, what's forwarded
-  terrain.rs       the chunk cache (and its file format)
+  terrain.rs       live chunks, and the hand-over to the world archive
+  map/             the map index (tiles, places, coverage, pins) and its HTTP server
   hub.rs           shared state and events
   session/         a spectator: login, play loop, commands
   space.rs         space state, player membership and gameplay input
   lobby/           the waiting island, structures and display entities
   access.rs        admins and approvals
   control.rs       the ctl socket
+crates/
+  archive/         the world archive: region files, recovery, compaction
+  atlas/           chunk packets into map tiles, points of interest and structure placement
+web/               the map in the browser (TypeScript, WebGL 2, built with Bun)
 feeders/
   fabric/          the client-only Fabric mod for human players
   mineflayer.js    the tap for mineflayer bots

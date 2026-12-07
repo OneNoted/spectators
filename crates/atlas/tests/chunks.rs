@@ -183,7 +183,8 @@ fn entities_with_absent_or_unrelated_nbt() {
     let out = scan(&c, None);
     assert_eq!(
         out.iter().map(|p| (kinds()[p.kind as usize].as_str(), p.x, p.y, p.z, p.count, p.detail.as_str())).collect::<Vec<_>>(),
-        [("spawner", -31, -54, -44, 1, ""), ("spawner", -30, -53, -43, 1, ""), ("chest", -29, -52, -42, 1, "")]
+        // the chest's block entity alone isn't a point of interest: chests are found by their block
+        [("spawner", -31, -54, -44, 1, ""), ("spawner", -30, -53, -43, 1, "")]
     );
 }
 

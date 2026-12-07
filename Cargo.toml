@@ -9,7 +9,15 @@ readme = "README.md"
 [workspace]
 members = [".", "crates/archive", "crates/atlas"]
 
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+tempfile = "3"
+
 [dependencies]
+axum = "0.8"
+async-stream = "0.3"
+rusqlite = { version = "0.40", features = ["bundled"] }
+subtle = "2"
 spectators-archive = { path = "crates/archive" }
 spectators-atlas = { path = "crates/atlas" }
 base64 = "0.22"

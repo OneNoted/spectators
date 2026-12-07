@@ -85,8 +85,9 @@ void main() {
   vec4 pal = texelFetch(uPalette, ivec2(int(t.r & 255u), int(t.r >> 8)), 0);
   int tint = int(pal.a * 255.0 + 0.5);
   vec3 c = pal.rgb;
-  if (tint == 1) c *= texelFetch(uBiomes, ivec2(biome, 0), 0).rgb * 1.55;
-  if (tint == 2) c *= texelFetch(uBiomes, ivec2(biome, 1), 0).rgb * 1.75;
+  if (tint == 1) c *= texelFetch(uBiomes, ivec2(biome, 0), 0).rgb * 1.32;
+  if (tint == 2) c *= texelFetch(uBiomes, ivec2(biome, 1), 0).rgb * 1.42;
+  if (tint == 1 || tint == 2) c = mix(vec3(dot(c, vec3(0.3, 0.59, 0.11))), c, 0.82);
   if (t.r == 0u && depth == 0.0) c = vec3(0.05, 0.05, 0.08); // the void
 
   // relief: light from the north-west, from the slope towards the west and north neighbours
@@ -123,6 +124,8 @@ void main() {
     float grey = dot(c, vec3(0.3, 0.59, 0.11));
     c = mix(vec3(grey), heat, 0.72) * (0.75 + 0.5 * grey);
   }
+  // an inked shoreline where the drawing meets land nobody has seen
+  if (!known(p + ivec2(1, 0)) || !known(p + ivec2(-1, 0)) || !known(p + ivec2(0, 1)) || !known(p + ivec2(0, -1))) c = mix(c, vec3(0.17, 0.13, 0.09), 0.55);
   o = vec4(c, 1.0);
 }`;
 

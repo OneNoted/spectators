@@ -22,6 +22,8 @@ pub struct Options {
     pub open_regions: usize,
     pub flush_interval: Duration,
     pub flush_bytes: usize,
+    /// Payload budget across queued and in-flight writes. Pending chunks can still be replaced.
+    pub max_pending_bytes: usize,
     pub sync: bool,
     pub compact: bool,
 }
@@ -33,6 +35,7 @@ impl Default for Options {
             open_regions: 128,
             flush_interval: Duration::from_secs(1),
             flush_bytes: 8 << 20,
+            max_pending_bytes: 512 << 20,
             sync: true,
             compact: true,
         }
@@ -50,6 +53,8 @@ pub struct Chunk {
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Stats {
     pub puts: u64,
+    /// Writes dropped by the pending payload budget.
+    pub dropped: u64,
     pub bytes_written: u64,
     pub gets: u64,
     pub cache_hits: u64,
@@ -103,12 +108,36 @@ enum Applied {
     NextCycle,
 }
 
+const RETRY: Duration = Duration::from_secs(2);
+
+struct CompactionRetry {
+    due: Instant,
+    delay: Duration,
+    error: io::Error,
+}
+
+type Retries = HashMap<Key, CompactionRetry>;
+
+fn compaction_result(retries: &mut Retries, key: Key, result: io::Result<()>) -> io::Result<()> {
+    match &result {
+        Ok(()) => {
+            retries.remove(&key);
+        }
+        Err(e) => {
+            let delay = retries.get(&key).map_or(RETRY, |r| (r.delay * 2).min(Duration::from_secs(300)));
+            retries.insert(key, CompactionRetry { due: Instant::now() + delay, delay, error: io::Error::new(e.kind(), e.to_string()) });
+        }
+    }
+    result
+}
+
 struct Queue {
     queued: Batch,
     queued_bytes: usize,
     flight: Arc<Batch>,
     flight_bytes: usize,
     replies: Vec<Reply>,
+    dropped: u64,
     closed: bool,
     epoch: u64,
     cache: Lru<(Key, usize), Chunk>,
@@ -165,6 +194,7 @@ impl Drop for Lease<'_> {
 
 struct Shared {
     opts: Options,
+    root_lock: RwLock<Option<fs::File>>,
     dirs: RwLock<Vec<PathBuf>>,
     queue: Mutex<Queue>,
     wake: Condvar,
@@ -199,6 +229,11 @@ impl Shared {
         if !lease.opened {
             let mut disk = lease.handle.write().unwrap();
             if disk.is_none() {
+                // A dimension may outlive its archive. Recovery and temp cleanup require the root lock.
+                let root_lock = self.root_lock.read().unwrap();
+                if root_lock.is_none() {
+                    return Err(io::Error::other("archive is closed"));
+                }
                 let (opened, count) = Disk::open(&self.path(key), create, self.opts.sync)?;
                 self.recovered.fetch_add(count, Relaxed);
                 *disk = opened;
@@ -216,12 +251,18 @@ impl Shared {
             return;
         }
         let was_empty = q.queued.is_empty();
-        let before = q.queued_bytes;
+        if q.queued_bytes.saturating_add(q.flight_bytes).saturating_add(change.size()) > self.opts.max_pending_bytes
+            && !q.queued.get(&key).is_some_and(|r| r.contains_key(&id))
+            && !q.flight.get(&key).is_some_and(|r| r.contains_key(&id))
+        {
+            q.dropped += 1;
+            return;
+        }
         q.insert(key, id, change);
         q.cache.remove((key, id));
         q.epoch = q.epoch.wrapping_add(1);
         self.puts.fetch_add(1, Relaxed);
-        if was_empty || (before < self.opts.flush_bytes && q.queued_bytes >= self.opts.flush_bytes) {
+        if was_empty || q.queued_bytes >= self.opts.flush_bytes {
             self.wake.notify_one();
         }
     }
@@ -229,7 +270,7 @@ impl Shared {
     fn compact(&self, key: Key, lease: &Lease<'_>, disk: Disk) -> io::Result<()> {
         let path = self.path(key);
         let tmp = path.with_extension("spr.tmp");
-        let replacement = disk.compact_to(&tmp)?;
+        let (replacement, damaged) = disk.compact_to(&tmp)?;
         drop(disk);
         let mut current = lease.handle.write().unwrap();
         #[cfg(windows)]
@@ -249,23 +290,33 @@ impl Shared {
         #[cfg(windows)]
         let replacement = Disk::open(&path, false, self.opts.sync)?.0.ok_or(io::ErrorKind::NotFound)?;
         *current = Some(replacement);
+        if !damaged.is_empty() {
+            let mut q = self.queue.lock().unwrap();
+            q.epoch = q.epoch.wrapping_add(1);
+            for id in damaged {
+                q.cache.remove((key, id));
+            }
+        }
         drop(current);
         self.compactions.fetch_add(1, Relaxed);
         disk::sync_dir(path.parent().unwrap())
     }
 
-    fn apply(&self, key: Key, changes: &Changes, compacted: &mut bool) -> io::Result<Applied> {
+    fn apply(&self, key: Key, changes: &Changes, compacted: &mut bool, retries: &mut Retries) -> io::Result<Applied> {
         let create = changes.values().any(|c| c.base.is_some());
         let lease = self.region(key, create)?;
         let Some(mut disk) = lease.handle.read().unwrap().clone() else {
             return Ok(Applied::Flushed { eligible: false, rejected: Vec::new() });
         };
         if disk.needs_space(changes) {
+            if let Some(retry) = retries.get(&key).filter(|r| r.due > Instant::now()) {
+                return Err(io::Error::new(retry.error.kind(), retry.error.to_string()));
+            }
             if *compacted {
                 return Ok(Applied::NextCycle);
             }
             *compacted = true;
-            self.compact(key, &lease, disk)?;
+            compaction_result(retries, key, self.compact(key, &lease, disk))?;
             disk = lease.handle.read().unwrap().as_ref().unwrap().clone();
         }
         let parent = self.dirs.read().unwrap()[key.dim].clone();
@@ -293,27 +344,40 @@ impl Shared {
     }
 
     fn writer(&self) {
-        let mut retry: Option<Instant> = None;
+        let mut retries = Retries::new();
+        let mut write_retry: Option<Instant> = None;
+        let mut batch_epoch = 0;
+        let mut last_warning: Option<Instant> = None;
         let mut candidates = Lru::new(self.opts.open_regions.max(1));
         loop {
             let mut q = self.queue.lock().unwrap();
-            while !q.closed && q.replies.is_empty() && q.queued.is_empty() && candidates.len() == 0 {
+            let next_retry = retries.values().map(|r| r.due).min();
+            while !q.closed && q.replies.is_empty() && q.queued.is_empty() && candidates.len() == 0 && next_retry.is_none() {
                 q = self.wake.wait(q).unwrap();
             }
             let start = Instant::now();
             while !q.closed && q.replies.is_empty() {
-                let wait = if let Some(deadline) = retry {
-                    deadline.saturating_duration_since(Instant::now())
-                } else if !q.queued.is_empty() && q.queued_bytes >= self.opts.flush_bytes {
-                    Duration::ZERO
-                } else {
-                    self.opts.flush_interval.saturating_sub(start.elapsed())
-                };
+                let now = Instant::now();
+                let interval = self.opts.flush_interval.saturating_sub(now - start);
+                let mut wait = Duration::MAX;
+                if !q.queued.is_empty() {
+                    if q.queued_bytes >= self.opts.flush_bytes && (write_retry.is_none() || q.epoch != batch_epoch) {
+                        break;
+                    }
+                    wait = write_retry.map_or(interval, |due| due.saturating_duration_since(now));
+                }
+                if candidates.len() != 0 {
+                    wait = wait.min(interval);
+                }
+                if let Some(due) = next_retry {
+                    wait = wait.min(due.saturating_duration_since(now));
+                }
                 if wait.is_zero() {
                     break;
                 }
                 q = self.wake.wait_timeout(q, wait).unwrap().0;
             }
+            batch_epoch = q.epoch;
             let batch = Arc::new(std::mem::take(&mut q.queued));
             q.flight = batch.clone();
             q.flight_bytes = std::mem::take(&mut q.queued_bytes);
@@ -321,20 +385,29 @@ impl Shared {
             let closed = q.closed;
             drop(q);
 
+            write_retry = None;
             let mut error = None;
+            let mut failed_regions = std::collections::HashSet::new();
+            let mut failed_bytes = 0;
+
             let mut compacted = false;
             let mut deferred = false;
             for (&key, changes) in batch.iter() {
-                match self.apply(key, changes, &mut compacted) {
+                match self.apply(key, changes, &mut compacted, &mut retries) {
                     Ok(Applied::Flushed { eligible, rejected }) => {
-                        if eligible {
+                        if eligible && !retries.contains_key(&key) {
                             candidates.insert(key, (), 1);
                         }
+                        if !rejected.is_empty() {
+                            failed_regions.insert(key);
+                            let due = Instant::now() + RETRY;
+                            write_retry = Some(write_retry.unwrap_or(due).min(due));
+                            error = Some(io::Error::other("archive region exceeds size limit"));
+                        }
                         for id in rejected {
-                            tracing::warn!(?key, id, "archive region exceeds size limit");
+                            failed_bytes += changes[&id].size();
                             self.errors.fetch_add(1, Relaxed);
                             self.requeue(key, id, &changes[&id]);
-                            error = Some(io::Error::other("archive region exceeds size limit"));
                         }
                     }
                     Ok(Applied::NextCycle) => {
@@ -344,7 +417,10 @@ impl Shared {
                         }
                     }
                     Err(e) => {
-                        tracing::warn!(?key, %e, "archive write failed");
+                        failed_regions.insert(key);
+                        failed_bytes += changes.values().map(Change::size).sum::<usize>();
+                        let due = retries.get(&key).map_or_else(|| Instant::now() + RETRY, |r| r.due);
+                        write_retry = Some(write_retry.unwrap_or(due).min(due));
                         self.errors.fetch_add(1, Relaxed);
                         error = Some(e);
                         for (&id, old) in changes {
@@ -354,19 +430,23 @@ impl Shared {
                 }
             }
 
-            retry = None;
+            let mut compact_error = None;
             if !compacted {
-                if let Some(key) = candidates.pop_oldest() {
-                    if let Err(e) = self.compact_if_needed(key) {
-                        tracing::warn!(?key, %e, "archive compaction failed");
+                let due = retries.iter().min_by_key(|(_, r)| r.due).filter(|(_, r)| r.due <= Instant::now()).map(|(&key, _)| key);
+                if let Some(key) = due.or_else(|| candidates.pop_oldest().filter(|k| !retries.contains_key(k))) {
+                    candidates.remove(key);
+                    if let Err(e) = compaction_result(&mut retries, key, self.compact_if_needed(key)) {
+                        failed_regions.insert(key);
                         self.errors.fetch_add(1, Relaxed);
-                        candidates.insert(key, (), 1);
-                        retry = Some(Instant::now() + Duration::from_secs(2));
+                        compact_error = Some(e);
                     }
                 }
             }
-            if error.is_some() {
-                retry = Some(Instant::now() + Duration::from_secs(2));
+            if let Some(e) = compact_error.as_ref().or(error.as_ref()) {
+                if last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
+                    tracing::warn!(failed_regions = failed_regions.len(), failed_bytes, error = %e, "archive writer failed");
+                    last_warning = Some(Instant::now());
+                }
             }
             let mut q = self.queue.lock().unwrap();
             if deferred && error.is_none() {
@@ -400,6 +480,11 @@ impl Archive {
     pub fn open(root: &Path, options: Options) -> io::Result<Archive> {
         let root = std::path::absolute(root)?;
         disk::create_tree(&root, options.sync)?;
+        let lock = fs::File::options().create(true).truncate(false).read(true).write(true).open(root.join(".lock"))?;
+        lock.try_lock().map_err(|e| match e {
+            fs::TryLockError::WouldBlock => io::Error::new(io::ErrorKind::WouldBlock, "another spectators process is using this archive"),
+            fs::TryLockError::Error(e) => e,
+        })?;
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue {
                 queued: HashMap::new(),
@@ -407,6 +492,7 @@ impl Archive {
                 flight: Arc::default(),
                 flight_bytes: 0,
                 replies: Vec::new(),
+                dropped: 0,
                 closed: false,
                 epoch: 0,
                 cache: Lru::new(options.cache_bytes),
@@ -414,6 +500,7 @@ impl Archive {
             regions: Mutex::new(Regions { active: HashMap::new(), idle: Lru::new(options.open_regions) }),
             dirs: RwLock::default(),
             opts: options,
+            root_lock: RwLock::new(Some(lock)),
             wake: Condvar::new(),
             puts: 0.into(),
             written: 0.into(),
@@ -474,9 +561,9 @@ impl Archive {
 
     pub fn stats(&self) -> Stats {
         let s = &self.shared;
-        let pending_bytes = {
+        let (pending_bytes, dropped) = {
             let q = s.queue.lock().unwrap();
-            (q.queued_bytes + q.flight_bytes) as u64
+            ((q.queued_bytes + q.flight_bytes) as u64, q.dropped)
         };
         let r = s.regions.lock().unwrap();
         Stats {
@@ -485,6 +572,7 @@ impl Archive {
             cache_hits: s.hits.load(Relaxed),
             bytes_written: s.written.load(Relaxed),
             pending_bytes,
+            dropped,
             open_regions: r.active.len() + r.idle.len(),
             compactions: s.compactions.load(Relaxed),
             recovered_records: s.recovered.load(Relaxed),
@@ -500,15 +588,25 @@ impl Drop for Archive {
         if self.writer.take().unwrap().join().is_err() {
             tracing::warn!("archive writer panicked");
         }
+        self.shared.root_lock.write().unwrap().take();
     }
 }
 
-fn sanitize(s: &str) -> String {
-    match s {
-        "" | "." => "_".into(),
-        ".." => "__".into(),
-        _ => s.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' }).collect(),
+pub fn sanitize(s: &str) -> String {
+    let stem = s.trim_end_matches(['.', ' ']);
+    let mut name: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' }).collect();
+    name.extend(std::iter::repeat_n('_', s.len() - stem.len()));
+    let device = name.split('.').next().unwrap();
+    let reserved = matches!(
+        device.to_ascii_uppercase().as_bytes(),
+        b"CON" | b"PRN" | b"AUX" | b"NUL" | [b'C', b'O', b'M', b'1'..=b'9'] | [b'L', b'P', b'T', b'1'..=b'9']
+    );
+    if reserved {
+        name.insert(device.len(), '_');
+    } else if name.is_empty() || name.eq_ignore_ascii_case(".lock") {
+        name.push('_');
     }
+    name
 }
 
 pub struct Dimension {
@@ -535,7 +633,7 @@ impl Dimension {
         (self.key(x >> 5, z >> 5), ((z & 31) * 32 + (x & 31)) as usize)
     }
 
-    /// Queue a replacement, immediately visible to readers.
+    /// Queue a replacement, immediately visible to readers if admitted by the pending byte budget.
     pub fn put(&self, x: i32, z: i32, base: Bytes, patches: Bytes, seen: u32, format: u16) {
         let (key, id) = self.address(x, z);
         self.shared.enqueue(key, id, Change { base: Some((base, format)), patches, seen });

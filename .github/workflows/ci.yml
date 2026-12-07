@@ -42,6 +42,21 @@ jobs:
             if (!$server.HasExited) { Stop-Process -Id $server.Id }
           }
 
+  web:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bun test
+      - run: bun run build
+
   mod:
     runs-on: ubuntu-24.04
     steps:

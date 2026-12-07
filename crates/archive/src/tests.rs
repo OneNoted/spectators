@@ -218,7 +218,12 @@ fn compaction_shrinks_file_during_reads() {
         a.flush().unwrap();
         running.store(false, Relaxed);
     });
-    a.flush().unwrap(); // Retry a Windows rename after the last reader releases its handle.
+    // A Windows reader can veto the first rename. The writer retries after it releases the handle.
+    let start = Instant::now();
+    while a.stats().compactions == 0 {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(10));
+    }
     assert_eq!(a.stats().compactions, 1);
     assert!(fs::metadata(&path).unwrap().len() < before / 2);
     drop(d);
@@ -355,4 +360,230 @@ fn size_limit_compacts_before_appending_in_multiple_regions() {
         check(&d, x, 0, b"old", b"new", 3, 1);
         assert!(fs::metadata(temp.path().join(format!("w/d/r.{}.0.spr", x >> 5))).unwrap().len() < 32 << 10);
     }
+}
+
+#[test]
+fn archive_lock_is_exclusive_until_drop() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Archive::open(tmp.path(), options()).unwrap();
+    let d = a.dimension(".LOCK", "d").unwrap();
+    let error = Archive::open(tmp.path(), options()).err().expect("second writer opened");
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert!(error.to_string().contains("another spectators process"));
+    drop(a);
+    let _next = Archive::open(tmp.path(), options()).unwrap();
+    assert!(d.get(0, 0).is_err()); // A stale dimension cannot run recovery under the new writer.
+}
+
+#[test]
+fn portable_directory_names() {
+    for (name, expected) in [
+        ("", "_"),
+        ("...", "___"),
+        ("a. .", "a___"),
+        ("CON", "CON_"),
+        ("prn", "prn_"),
+        ("AuX.txt", "AuX_.txt"),
+        ("nul.tar.gz", "nul_.tar.gz"),
+        ("CoM1", "CoM1_"),
+        ("lpt9.ext", "lpt9_.ext"),
+        ("COM0", "COM0"),
+        ("LPT10", "LPT10"),
+        ("CONsole", "CONsole"),
+    ] {
+        assert_eq!(sanitize(name), expected);
+        assert_eq!(sanitize(expected), expected);
+    }
+}
+
+#[test]
+fn undeletable_stale_tmp_does_not_prevent_reads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, d) = open(tmp.path());
+    d.put(1, 0, "base".into(), Bytes::new(), 1, 1);
+    drop(d);
+    drop(a);
+    fs::create_dir(tmp.path().join("w/d/r.0.0.spr.tmp")).unwrap();
+    let (_a, d) = open(tmp.path());
+    check(&d, 1, 0, b"base", b"", 1, 1);
+}
+
+#[test]
+fn compaction_salvages_valid_records_and_invalidates_cached_chunks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, d) = open(tmp.path());
+    d.put(0, 0, "bad-base".into(), Bytes::new(), 1, 1);
+    d.put(1, 0, "base".into(), "bad-patch".into(), 2, 2);
+    d.put(2, 0, vec![0; 2 << 20].into(), Bytes::new(), 1, 1);
+    a.flush().unwrap();
+    check(&d, 0, 0, b"bad-base", b"", 1, 1);
+    check(&d, 1, 0, b"base", b"bad-patch", 2, 2);
+    let path = tmp.path().join("w/d/r.0.0.spr");
+    let bytes = fs::read(&path).unwrap();
+    let mut f = OpenOptions::new().write(true).open(&path).unwrap();
+    for needle in [b"bad-base".as_slice(), b"bad-patch"] {
+        let off = bytes.windows(needle.len()).position(|w| w == needle).unwrap();
+        f.seek(SeekFrom::Start(off as u64)).unwrap();
+        f.write_all(b"X").unwrap();
+    }
+    drop(f);
+    d.put(2, 0, "ok".into(), Bytes::new(), 3, 3);
+    a.flush().unwrap();
+    assert_eq!(a.stats().compactions, 1);
+    let verify = |d: &Dimension| {
+        assert!(!d.contains(0, 0).unwrap());
+        assert!(d.get(0, 0).unwrap().is_none());
+        assert_eq!(d.region(0, 0).unwrap().unwrap().present[0], 6);
+        check(d, 1, 0, b"base", b"", 2, 2);
+        check(d, 2, 0, b"ok", b"", 3, 3);
+    };
+    verify(&d);
+    drop(d);
+    drop(a);
+    let (_a, d) = open(tmp.path());
+    verify(&d);
+}
+
+#[test]
+fn torn_header_and_first_bad_record_keep_the_other_49() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, d) = open(tmp.path());
+    for id in 0..50 {
+        d.put(id % 32, id / 32, vec![id as u8; 100].into(), Bytes::new(), 1, 1);
+    }
+    drop(d);
+    drop(a);
+    let path = tmp.path().join("w/d/r.0.0.spr");
+    let mut bytes = fs::read(&path).unwrap();
+    let first = bytes[disk::HEADER + 19] as i32;
+    bytes[disk::HEADER + 19] ^= 1;
+    bytes[24 + 24 * SLOTS] ^= 1;
+    fs::write(&path, &bytes).unwrap();
+    let (a, d) = open(tmp.path());
+    for id in 0..50 {
+        if id == first {
+            assert!(!d.contains(id % 32, id / 32).unwrap());
+        } else {
+            check(&d, id % 32, id / 32, &[id as u8; 100], b"", 1, 1);
+        }
+    }
+    assert_eq!(a.stats().recovered_records, 49);
+    assert_eq!(fs::metadata(path).unwrap().len(), bytes.len() as u64);
+}
+
+#[test]
+fn full_scan_counts_interior_garbage_and_truncates_only_tail() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, d) = open(tmp.path());
+    d.put(0, 0, "first".into(), Bytes::new(), 1, 1);
+    a.flush().unwrap();
+    let path = tmp.path().join("w/d/r.0.0.spr");
+    let split = fs::metadata(&path).unwrap().len() as usize;
+    d.put(1, 0, vec![7; 200_000].into(), Bytes::new(), 2, 1);
+    drop(d);
+    drop(a);
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[0] ^= 1;
+    // A plausible but false record spans the actual next header, which straddles a scan window.
+    let mut garbage = bytes[split..split + 19].to_vec();
+    garbage.resize(65535 - (split - disk::HEADER), 0);
+    let skipped = garbage.len();
+    bytes.splice(split..split, garbage);
+    let end = bytes.len();
+    bytes.extend_from_within(split..split + 18);
+    fs::write(&path, bytes).unwrap();
+    let (a, d) = open(tmp.path());
+    check(&d, 0, 0, b"first", b"", 1, 1);
+    check(&d, 1, 0, &vec![7; 200_000], b"", 2, 1);
+    assert_eq!(a.stats().recovered_records, 2);
+    let bytes = fs::read(path).unwrap();
+    assert_eq!(bytes.len(), end);
+    assert_eq!(u64::from_le_bytes(bytes[16..24].try_into().unwrap()), skipped as u64);
+}
+
+#[test]
+fn retry_does_not_delay_new_flush_sized_batch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Archive::open(tmp.path(), Options { flush_bytes: 100, ..options() }).unwrap();
+    let d = a.dimension("w", "d").unwrap();
+    fs::create_dir(tmp.path().join("w/d/r.0.0.spr")).unwrap();
+    d.put(0, 0, "x".into(), Bytes::new(), 1, 1);
+    assert!(a.flush().is_err());
+    d.put(32, 0, vec![7; 100].into(), Bytes::new(), 1, 1);
+    let start = Instant::now();
+    while a.stats().bytes_written == 0 {
+        assert!(start.elapsed() < Duration::from_secs(1), "flush_bytes ignored during retry");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn queue_cap_counts_flight_and_admits_pending_replacements() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Archive::open(tmp.path(), Options { max_pending_bytes: 8, flush_bytes: 8, ..options() }).unwrap();
+    let d = a.dimension("w", "d").unwrap();
+    let lease = a.shared.region(d.key(0, 0), true).unwrap();
+    let disk = lease.handle.write().unwrap();
+    d.put(0, 0, "abcd".into(), Bytes::new(), 1, 1);
+    d.put_patches(0, 0, "1234".into(), 2);
+    let start = Instant::now();
+    while a.shared.queue.lock().unwrap().flight_bytes != 8 {
+        assert!(start.elapsed() < Duration::from_secs(2));
+        thread::yield_now();
+    }
+    d.put(1, 0, "x".into(), Bytes::new(), 1, 1);
+    d.put_patches(2, 0, "x".into(), 1);
+    d.put_patches(0, 0, "longer".into(), 3);
+    d.put(0, 0, "updated".into(), "ok".into(), 4, 2);
+    assert_eq!(a.stats().dropped, 2);
+    assert_eq!(a.stats().pending_bytes, 17);
+    drop(disk);
+    drop(lease);
+    a.flush().unwrap();
+    assert!(!d.contains(1, 0).unwrap());
+    check(&d, 0, 0, b"updated", b"ok", 4, 2);
+    d.put(2, 0, "123456789".into(), Bytes::new(), 1, 1);
+    assert_eq!(a.stats().dropped, 3);
+    d.put(2, 0, "ok".into(), Bytes::new(), 1, 1);
+    check(&d, 2, 0, b"ok", b"", 1, 1);
+}
+
+#[test]
+fn failed_compaction_obeys_backoff_across_flushes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, d) = open(tmp.path());
+    d.put(0, 0, vec![7; 2 << 20].into(), Bytes::new(), 1, 1);
+    a.flush().unwrap();
+    let stale = tmp.path().join("w/d/r.0.0.spr.tmp");
+    fs::create_dir(&stale).unwrap();
+    d.put(0, 0, "new".into(), Bytes::new(), 2, 1);
+    a.flush().unwrap();
+    assert_eq!(a.stats().write_errors, 1);
+    for _ in 0..3 {
+        a.flush().unwrap();
+    }
+    assert_eq!(a.stats().write_errors, 1);
+    fs::remove_dir(stale).unwrap();
+    let start = Instant::now();
+    while a.stats().compactions == 0 {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(10));
+    }
+    check(&d, 0, 0, b"new", b"", 2, 1);
+}
+
+#[test]
+fn compaction_backoff_doubles_per_region_and_resets() {
+    let a = Key { dim: 0, rx: 0, rz: 0 };
+    let b = Key { rx: 1, ..a };
+    let mut retries = Retries::new();
+    for seconds in [2, 4, 8, 16, 32, 64, 128, 256, 300, 300] {
+        compaction_result(&mut retries, a, Err(io::Error::other("busy"))).unwrap_err();
+        assert_eq!(retries[&a].delay, Duration::from_secs(seconds));
+    }
+    compaction_result(&mut retries, b, Err(io::Error::other("busy"))).unwrap_err();
+    assert_eq!(retries[&b].delay, RETRY);
+    compaction_result(&mut retries, a, Ok(())).unwrap();
+    compaction_result(&mut retries, a, Err(io::Error::other("busy"))).unwrap_err();
+    assert_eq!(retries[&a].delay, RETRY);
 }

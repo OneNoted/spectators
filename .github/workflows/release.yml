@@ -17,6 +17,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      # the server embeds the web map, so it is bundled first
+      - run: bun install --frozen-lockfile && bun run build
+        working-directory: web
       - run: rustup toolchain install 1.96.1 --profile minimal --target ${{ matrix.target }}
       - run: cargo +1.96.1 build --release --locked --target ${{ matrix.target }}
       - shell: bash

@@ -10,11 +10,11 @@ use crate::protocol::{codec::parse_uuid, Pkt, Text};
 use crate::session::Identity;
 use crate::space::{PlayerSpace, Players, Space};
 use crate::terrain::{Ingest, Terrain};
-use spectators_archive::Archive;
 use crate::world::{health_bar, Live, Pose, Positions, Status, Subject, World, MARKER_COLOR};
 use anyhow::{bail, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use bytes::Bytes;
+use spectators_archive::Archive;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -29,6 +29,8 @@ pub enum WorldEvent {
     Packet(Pkt),
     Chunk(i32, i32),
     Patch(i32, i32, Pkt),
+    /// The subject unloaded this chunk; spectators keep it, as archived terrain.
+    Forgot(i32, i32),
     Respawned {
         dimension_changed: bool,
     },
@@ -283,6 +285,7 @@ impl Hub {
             Live::Forward(p) => send(WorldEvent::Packet(p)),
             Live::Chunk(x, z) => send(WorldEvent::Chunk(x, z)),
             Live::Patch(x, z, p) => send(WorldEvent::Patch(x, z, p)),
+            Live::Forgot(x, z) => send(WorldEvent::Forgot(x, z)),
             Live::Respawn { packets, dimension_changed } => {
                 packets.into_iter().for_each(|p| send(WorldEvent::Packet(p)));
                 send(WorldEvent::Respawned { dimension_changed });
@@ -419,7 +422,11 @@ impl Hub {
             n += 1;
             self.tick_dig();
             if n.is_multiple_of(600) {
-                self.world.state().terrain.checkpoint();
+                let mut w = self.world.state();
+                w.terrain.checkpoint();
+                if n.is_multiple_of(6000) {
+                    w.terrain.still_seen();
+                }
             }
         }
     }

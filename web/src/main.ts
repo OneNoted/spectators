@@ -120,8 +120,11 @@ function flyTo(x: number, z: number, minScale = 2): void {
 function fit(): void {
   const box = tiles.extent();
   if (!box) return;
-  const scale = Math.min(size.w / (box[2] - box[0]), size.h / (box[3] - box[1])) * 0.9;
-  setCamera({ x: (box[0] + box[2]) / 2, z: (box[1] + box[3]) / 2, scale: Math.min(4, scale) });
+  // keep the drawing clear of the legend when it is open beside the map
+  const legend = $("legend").getBoundingClientRect();
+  const inset = !embedded && size.w > 720 && !$("legend").classList.contains("folded") ? legend.right + 12 : 0;
+  const scale = Math.min(4, Math.min((size.w - inset) / (box[2] - box[0]), size.h / (box[3] - box[1])) * 0.9);
+  setCamera({ x: (box[0] + box[2]) / 2 - inset / 2 / scale, z: (box[1] + box[3]) / 2, scale });
 }
 
 // ---------------------------------------------------------------- data
@@ -373,7 +376,7 @@ function select(hit: Hit | null, fly = false): void {
   } else if (hit.type === "subject") {
     body.push(el("h3", { textContent: hit.item.name }), el("p", { textContent: hit.item.live ? "Playing now" : "Last seen here" }));
   } else {
-    body.push(el("h3", { textContent: `${label(exploreSet)} spot` }), el("p", { textContent: hit.item.found ? "Found." : hit.item.candidate_known ? "This chunk has been seen; nothing generated here." : "Nobody has seen this chunk yet." }));
+    body.push(el("h3", { textContent: `${label(exploreSet)} spot` }), el("p", { textContent: hit.item.found ? "Found." : hit.item.candidate_known ? "This chunk has been seen. If nothing is marked here, the biome didn't allow one." : "Nobody has seen this chunk yet." }));
   }
   body.push(el("p", { className: "num", textContent: where }));
   const acts = el("div", { className: "acts" }, [act("Copy coordinates", (b) => copy(`${Math.round(x)} ${y === null ? "~" : Math.round(y)} ${Math.round(z)}`, b))]);
@@ -623,6 +626,11 @@ for (const r of document.querySelectorAll<HTMLInputElement>('input[name="layer"]
     $("age-key").hidden = renderer.layer !== "age";
     invalidate();
   };
+  // `?layer=height` and friends, so a link or an embed can choose what it shows
+  if (r.value === params.get("layer")) {
+    r.checked = true;
+    r.onchange(new Event("change"));
+  }
 }
 $<HTMLInputElement>("opt-places").onchange = (e) => {
   showPlaces = (e.target as HTMLInputElement).checked;
@@ -748,6 +756,13 @@ async function start(): Promise<void> {
   const from = parseHash(location.hash);
   const startDim = from && world.dimensions.some((d) => d.id === from.dim) ? from.dim : (world.dimensions.find((d) => d.name === "minecraft:overworld") ?? world.dimensions[0]!).id;
   await openDimension(startDim, from?.dim === startDim ? from.camera : pin ? { x: pin.x, z: pin.z, scale: 2 } : undefined);
+  const explore = params.get("explore");
+  if (explore && info.sets.some((s) => s.name === explore)) {
+    exploreSet = explore;
+    exploreSpacing = info.sets.find((s) => s.name === explore)?.spacing ?? 34;
+    if (!embedded) tabs.explore.click();
+    else void refreshNear();
+  }
 }
 
 let structureTimer = 0;

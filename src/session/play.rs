@@ -486,7 +486,11 @@ impl Session {
             let ready: Vec<_> = if settled && !view.stored_pending {
                 let neighbours = |(x, z): (i32, i32)| (-1..=1).flat_map(move |dx| (-1..=1).map(move |dz| (x + dx, z + dz)));
                 // the archive has nothing more to send here, so a neighbour that isn't live will never arrive
-                view.held.keys().copied().filter(|&c| neighbours(c).all(|(x, z)| view.loaded.contains(&(x, z)) || !terrain.is_live(dimension, x, z))).collect()
+                view.held
+                    .keys()
+                    .copied()
+                    .filter(|&c| neighbours(c).all(|(x, z)| view.loaded.contains(&(x, z)) || !terrain.is_live(dimension, x, z)))
+                    .collect()
             } else {
                 Vec::new()
             };
@@ -513,8 +517,9 @@ impl Session {
         if let Some((store, dimension)) = store {
             // Disk reads happen here, off the runtime and outside the world lock: the feed never waits for them.
             let skip = view.loaded.clone();
-            let stored = tokio::task::spawn_blocking(move || crate::terrain::stored_near(&store, center, radius, &skip, budget)).await?;
-            view.stored_pending = stored.len() >= budget;
+            let (stored, more) =
+                tokio::task::spawn_blocking(move || crate::terrain::stored_near(&store, center, radius, &skip, budget)).await?;
+            view.stored_pending = more;
             // Live wins: skip whatever the subject loaded in the meantime (those arrive as live chunks).
             let stored: Vec<_> = {
                 let mut world = self.hub.world.state();
@@ -557,7 +562,7 @@ impl Session {
         let chunk = {
             let mut w = self.hub.world.state();
             let World { terrain, dimension, .. } = &mut *w;
-            terrain.get(dimension, x, z).map(|c| (c.frame.clone(), c.patches.clone()))
+            terrain.get(dimension, x, z).map(|c| (c.frame.clone(), c.patches()))
         };
         if let Some((frame, patches)) = chunk {
             view.loaded.insert((x, z));
@@ -594,6 +599,11 @@ impl Session {
                     held.push(p); // keep the order
                 } else if view.loaded.contains(&(x, z)) {
                     self.send(&p).await?;
+                }
+            }
+            Ok(WorldEvent::Forgot(x, z)) => {
+                if let Some(view) = self.view.as_mut().filter(|v| v.loaded.contains(&(x, z))) {
+                    view.stored.insert((x, z), crate::terrain::now());
                 }
             }
             Ok(WorldEvent::Respawned { dimension_changed }) => {

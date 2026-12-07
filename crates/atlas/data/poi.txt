@@ -2,20 +2,22 @@
 #   <kind> <source>...
 # Sources: `entity:<block entity type>` (one row each, with its position) or `block:<block name>`
 # (one row per chunk: how many, and where the first one is). `*` matches any run of characters.
+# Block sources also see blocks placed after the chunk was first loaded; entity sources carry
+# details from the block entity's data (a spawner's mob), so only the spawner needs one.
 spawner entity:mob_spawner
-trial_spawner entity:trial_spawner
-vault entity:vault
-chest entity:chest entity:trapped_chest
-barrel entity:barrel
-shulker_box entity:shulker_box
-ender_chest entity:ender_chest
-bell entity:bell
-lectern entity:lectern
-beacon entity:beacon
-conduit entity:conduit
-enchanting_table entity:enchanting_table
-brewing_stand entity:brewing_stand
-end_gateway entity:end_gateway
+trial_spawner block:trial_spawner
+vault block:vault
+chest block:chest block:trapped_chest block:*copper_chest
+barrel block:barrel
+shulker_box block:shulker_box block:*_shulker_box
+ender_chest block:ender_chest
+bell block:bell
+lectern block:lectern
+beacon block:beacon
+conduit block:conduit
+enchanting_table block:enchanting_table
+brewing_stand block:brewing_stand
+end_gateway block:end_gateway
 bookshelf block:bookshelf block:chiseled_bookshelf
 nether_portal block:nether_portal
 end_portal block:end_portal

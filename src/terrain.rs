@@ -10,16 +10,13 @@ use crate::protocol::ids::{play as P, PROTOCOL};
 use crate::protocol::{Packet, Pkt};
 use bytes::{BufMut, Bytes, BytesMut};
 use spectators_archive::{Archive, Dimension as Store};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
 const LEGACY_MAGIC: &[u8; 8] = b"MCSPTRN1";
-/// Updates kept per chunk on top of its base. Each block keeps only its latest state, so this
-/// only bites if most of a chunk gets rebuilt; then the oldest go.
-const MAX_PATCHES: usize = 4096;
 /// Light updates kept per chunk (the client relights from block updates anyway).
 const MAX_LIGHT: usize = 16;
 
@@ -40,29 +37,20 @@ pub fn now() -> u32 {
 pub struct Chunk {
     /// The level_chunk_with_light packet, already framed and compressed.
     pub frame: Bytes,
-    /// Updates that arrived after the base, in order, at most one per block.
-    pub patches: Vec<Pkt>,
+    /// Updates that arrived after the base: the latest per block and per block entity, by arrival.
+    updates: HashMap<Key, (u64, Pkt)>,
+    /// The last few light updates (the client relights from block updates anyway).
+    light: VecDeque<(u64, Pkt)>,
+    clock: u64,
     /// Updates arrived since the chunk was last written to the archive.
     dirty: bool,
 }
 
 /// What an update changes: a newer one with the same key replaces it.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Key {
     Block(i64),
     BlockEntity(i64),
-    Light,
-    Other,
-}
-
-fn key(p: &Pkt) -> Key {
-    let pos = Reader::new(p.body()).i64();
-    match (p.id(), pos) {
-        (P::BLOCK_UPDATE, Ok(pos)) => Key::Block(pos),
-        (P::BLOCK_ENTITY_DATA, Ok(pos)) => Key::BlockEntity(pos),
-        (P::LIGHT_UPDATE, _) => Key::Light,
-        _ => Key::Other,
-    }
 }
 
 /// A section update as single block updates, so each block keeps only its latest state.
@@ -83,39 +71,46 @@ fn split_section(p: &Pkt) -> Option<Vec<Pkt>> {
 }
 
 impl Chunk {
+    fn new(frame: Bytes) -> Self {
+        Chunk { frame, updates: HashMap::new(), light: VecDeque::new(), clock: 0, dirty: false }
+    }
+    /// Constant time per changed block, however much of the chunk has been rebuilt: this runs on
+    /// the feed's path.
     fn add(&mut self, p: &Pkt) {
-        if p.id() == P::SECTION_BLOCKS_UPDATE {
+        let id = p.id();
+        if id == P::SECTION_BLOCKS_UPDATE {
             split_section(p).unwrap_or_default().iter().for_each(|b| self.add(b));
             return;
         }
-        let k = key(p);
-        match k {
-            Key::Block(pos) => {
+        self.clock += 1;
+        let at = self.clock;
+        let pos = Reader::new(p.body()).i64();
+        match (id, pos) {
+            (P::BLOCK_UPDATE, Ok(pos)) => {
+                self.updates.insert(Key::Block(pos), (at, p.clone()));
                 // a block's entity data has to come after the block itself
-                let data = self.take(Key::BlockEntity(pos));
-                self.take(k);
-                self.patches.push(p.clone());
-                self.patches.extend(data);
-            }
-            Key::BlockEntity(_) => {
-                self.take(k);
-                self.patches.push(p.clone());
-            }
-            Key::Light => {
-                if self.patches.iter().filter(|q| key(q) == Key::Light).count() >= MAX_LIGHT {
-                    self.take(Key::Light);
+                if let Some(data) = self.updates.get_mut(&Key::BlockEntity(pos)) {
+                    self.clock += 1;
+                    data.0 = self.clock;
                 }
-                self.patches.push(p.clone());
             }
-            Key::Other => self.patches.push(p.clone()),
-        }
-        if self.patches.len() > MAX_PATCHES {
-            self.patches.remove(0);
+            (P::BLOCK_ENTITY_DATA, Ok(pos)) => {
+                self.updates.insert(Key::BlockEntity(pos), (at, p.clone()));
+            }
+            (P::LIGHT_UPDATE, _) => {
+                if self.light.len() >= MAX_LIGHT {
+                    self.light.pop_front();
+                }
+                self.light.push_back((at, p.clone()));
+            }
+            _ => {}
         }
     }
-    fn take(&mut self, k: Key) -> Option<Pkt> {
-        let i = self.patches.iter().position(|q| key(q) == k)?;
-        Some(self.patches.remove(i))
+    /// The updates in the order they should be replayed on top of the base.
+    pub fn patches(&self) -> Vec<Pkt> {
+        let mut all: Vec<&(u64, Pkt)> = self.updates.values().chain(&self.light).collect();
+        all.sort_unstable_by_key(|(at, _)| *at);
+        all.into_iter().map(|(_, p)| p.clone()).collect()
     }
 }
 
@@ -165,7 +160,8 @@ pub struct Stored {
 
 /// Archived chunks around a spectator that they don't have yet, nearest first. Reads the disk: call
 /// it off the async runtime and without the world lock. Costs O(radius²), whatever the world's size.
-pub fn stored_near(store: &Store, (cx, cz): (i32, i32), radius: i32, skip: &HashSet<(i32, i32)>, limit: usize) -> Vec<Stored> {
+/// The flag says whether more are waiting beyond `limit`.
+pub fn stored_near(store: &Store, (cx, cz): (i32, i32), radius: i32, skip: &HashSet<(i32, i32)>, limit: usize) -> (Vec<Stored>, bool) {
     let mut wanted: Vec<(i32, i32)> = Vec::new();
     for rz in (cz - radius) >> 5..=(cz + radius) >> 5 {
         for rx in (cx - radius) >> 5..=(cx + radius) >> 5 {
@@ -184,17 +180,14 @@ pub fn stored_near(store: &Store, (cx, cz): (i32, i32), radius: i32, skip: &Hash
         }
     }
     wanted.sort_by_key(|&(x, z)| (x - cx).pow(2) + (z - cz).pow(2));
-    wanted
-        .into_iter()
-        .take(limit)
-        .filter_map(|pos| {
-            let c = store.get(pos.0, pos.1).ok()??;
-            Some(Stored { pos, frame: c.base, patches: decode_patches(&c.patches), seen: c.seen })
-        })
-        .collect()
+    let more = wanted.len() > limit;
+    // an unreadable chunk is skipped: it must not end the stream for the ones behind it
+    let read = |pos: (i32, i32)| {
+        let c = store.get(pos.0, pos.1).ok()??;
+        Some(Stored { pos, frame: c.base, patches: decode_patches(&c.patches), seen: c.seen })
+    };
+    (wanted.into_iter().take(limit).filter_map(read).collect(), more)
 }
-
-
 
 #[derive(Default)]
 struct Dimension {
@@ -268,7 +261,7 @@ impl Terrain {
         let frame = chunk.framed().clone();
         let seen = now();
         let d = self.dim(dim);
-        d.live.insert((x, z), Chunk { frame: frame.clone(), patches: Vec::new(), dirty: false });
+        d.live.insert((x, z), Chunk::new(frame.clone()));
         let Some(store) = d.store.clone() else { return };
         store.put(x, z, frame.clone(), Bytes::new(), seen, PROTOCOL as u16);
         let d = &self.dims[dim];
@@ -305,11 +298,11 @@ impl Terrain {
         let (Some(store), Some((world, dimension))) = (&d.store, self.ids(d)) else { return };
         let seen = now();
         if c.dirty {
-            let patches = encode_patches(&c.patches);
+            let patches = encode_patches(&c.patches());
             store.put_patches(x, z, patches.clone(), seen);
             self.tell(Ingest::Chunk { world, dimension, x, z, frame: c.frame.clone(), patches, seen });
         } else if left {
-            store.put_patches(x, z, encode_patches(&c.patches), seen);
+            store.put_patches(x, z, encode_patches(&c.patches()), seen);
             self.tell(Ingest::Seen { world, dimension, x, z, seen });
         }
     }
@@ -320,6 +313,18 @@ impl Terrain {
             let live = std::mem::take(&mut self.dims.get_mut(&dim).expect("key from the map").live);
             for ((x, z), c) in &live {
                 self.settle(&dim, *x, *z, c, true);
+            }
+        }
+    }
+    /// Record that everything loaded is still being seen now, so a subject that stays put for
+    /// days doesn't make its surroundings look old. Never blocks.
+    pub fn still_seen(&mut self) {
+        let seen = now();
+        for d in self.dims.values() {
+            let (Some(store), Some((world, dimension))) = (&d.store, self.ids(d)) else { continue };
+            for (&(x, z), c) in d.live.iter().filter(|(_, c)| !c.dirty) {
+                store.put_patches(x, z, encode_patches(&c.patches()), seen);
+                self.tell(Ingest::Seen { world: world.clone(), dimension: dimension.clone(), x, z, seen });
             }
         }
     }
@@ -353,7 +358,7 @@ impl Terrain {
             .take(limit)
             .map(|(&pos, chunk)| {
                 loaded.insert(pos);
-                (pos, chunk.frame.clone(), chunk.patches.clone())
+                (pos, chunk.frame.clone(), chunk.patches())
             })
             .collect()
     }
@@ -371,9 +376,14 @@ impl Terrain {
         let seen = seen.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or_else(now, |t| t.as_secs() as u32);
         let count = chunks.len();
         for ((x, z), c) in chunks {
-            let patches = encode_patches(&c.patches);
+            let patches = encode_patches(&c.patches());
             store.put(x, z, c.frame.clone(), patches.clone(), seen, PROTOCOL as u16);
             self.tell(Ingest::Chunk { world: world.clone(), dimension: d.name.clone(), x, z, frame: c.frame, patches, seen });
+        }
+        // the old file is only retired once its chunks are safely in the archive
+        if let Some(Err(e)) = self.archive.as_ref().map(|a| a.flush()) {
+            tracing::warn!("importing {}: {e}; it will be tried again", path.display());
+            return;
         }
         match std::fs::rename(&path, path.with_extension("bin.imported")) {
             Ok(()) => tracing::info!("moved {count} cached chunks of {} into the archive", d.name),
@@ -404,7 +414,7 @@ fn load_legacy(path: &Path) -> std::io::Result<HashMap<(i32, i32), Chunk>> {
         let z = i32::from_be_bytes(head[4..8].try_into().unwrap());
         let frame = take(u32::from_be_bytes(head[8..12].try_into().unwrap()) as usize)?;
         let n = u16::from_be_bytes(take(2)?[..].try_into().unwrap());
-        let mut chunk = Chunk { frame, patches: Vec::new(), dirty: false };
+        let mut chunk = Chunk::new(frame);
         for _ in 0..n {
             let len = u32::from_be_bytes(take(4)?[..].try_into().unwrap()) as usize;
             chunk.add(&Packet::new(take(len)?));
@@ -448,15 +458,154 @@ mod tests {
 
     #[test]
     fn each_block_keeps_its_latest_state() {
-        let mut c = Chunk { frame: Bytes::new(), patches: Vec::new(), dirty: false };
+        let mut c = Chunk::new(Bytes::new());
         for stage in 0..8 {
             c.add(&block(1, 64, 1, 100 + stage)); // a crop growing
         }
         c.add(&block(2, 64, 2, 50));
         c.add(&data(2, 64, 2));
         c.add(&block(2, 64, 2, 51)); // the block changes again: its data follows it
-        let raws: Vec<_> = c.patches.iter().map(|p| p.raw.clone()).collect();
+        let raws: Vec<_> = c.patches().iter().map(|p| p.raw.clone()).collect();
         let want: Vec<_> = [block(1, 64, 1, 107), block(2, 64, 2, 51), data(2, 64, 2)].iter().map(|p| p.raw.clone()).collect();
         assert_eq!(raws, want);
+    }
+
+    #[test]
+    fn a_rebuilt_chunk_keeps_every_block() {
+        // more changed blocks than any cap we used to have, each twice: nothing is dropped
+        let mut c = Chunk::new(Bytes::new());
+        for round in 0..2 {
+            for i in 0..6000 {
+                c.add(&block(i % 16, i / 256, (i / 16) % 16, 10 + round));
+            }
+        }
+        let patches = c.patches();
+        assert_eq!(patches.len(), 6000);
+        assert!(patches.iter().all(|p| p.raw.last() == Some(&11)));
+    }
+
+    fn chunk(x: i32, z: i32) -> Pkt {
+        crate::protocol::packets::chunk(x, z, [None].into_iter(), 0)
+    }
+    fn archived() -> (tempfile::TempDir, Arc<Archive>, Terrain, std::sync::mpsc::Receiver<Ingest>) {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = Arc::new(Archive::open(&dir.path().join("world"), Default::default()).unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut terrain = Terrain::new(dir.path(), Some(archive.clone()), Some(tx));
+        terrain.set_world("00000000000000aa".into());
+        (dir, archive, terrain, rx)
+    }
+    const DIM: &str = "minecraft:overworld";
+
+    #[test]
+    fn unloaded_chunks_leave_memory_and_stay_in_the_archive() {
+        let (_dir, archive, mut t, rx) = archived();
+        t.insert(DIM, -3, 7, &chunk(-3, 7));
+        assert!(t.patch(DIM, -3, 7, &block(-40, 64, 120, 9)));
+        assert!(!t.patch(DIM, 0, 0, &block(1, 64, 1, 9)), "updates for chunks the subject doesn't have are dropped");
+        assert_eq!(t.live(), 1);
+        t.forget(DIM, -3, 7);
+        assert_eq!(t.live(), 0);
+        assert!(!t.is_live(DIM, -3, 7));
+
+        let store = t.store(DIM).unwrap();
+        let (near, more) = stored_near(&store, (0, 0), 8, &HashSet::new(), 10);
+        assert!(!more);
+        assert_eq!(near.len(), 1);
+        assert_eq!(near[0].pos, (-3, 7));
+        assert_eq!(near[0].frame, *chunk(-3, 7).framed());
+        assert_eq!(near[0].patches.len(), 1);
+        assert_eq!(near[0].patches[0].raw, block(-40, 64, 120, 9).raw);
+        assert!(now() - near[0].seen < 5);
+
+        // the same after a restart: nothing was only in memory
+        drop(t);
+        archive.flush().unwrap();
+        drop(store);
+        let events: Vec<Ingest> = rx.try_iter().collect();
+        assert!(matches!(events[0], Ingest::Chunk { x: -3, z: 7, ref patches, .. } if patches.is_empty()));
+        assert!(matches!(events[1], Ingest::Chunk { x: -3, z: 7, ref patches, .. } if !patches.is_empty()));
+    }
+
+    #[test]
+    fn checkpoints_archive_updates_of_loaded_chunks_once() {
+        let (_dir, _archive, mut t, rx) = archived();
+        t.insert(DIM, 1, 1, &chunk(1, 1));
+        t.insert(DIM, 2, 1, &chunk(2, 1));
+        t.patch(DIM, 1, 1, &block(17, 70, 17, 5));
+        t.checkpoint();
+        t.checkpoint();
+        let store = t.store(DIM).unwrap();
+        assert_eq!(decode_patches(&store.get(1, 1).unwrap().unwrap().patches).len(), 1);
+        assert!(store.get(2, 1).unwrap().unwrap().patches.is_empty());
+        assert_eq!(rx.try_iter().filter(|e| matches!(e, Ingest::Chunk { .. })).count(), 3, "two inserts and one update");
+        // a new session: the client starts over, and what was loaded is marked as seen until now
+        t.unload_all();
+        assert_eq!(t.live(), 0);
+        assert_eq!(rx.try_iter().filter(|e| matches!(e, Ingest::Seen { .. })).count(), 2);
+    }
+
+    #[test]
+    fn stored_chunks_come_nearest_first_within_the_view() {
+        let (_dir, _archive, mut t, _rx) = archived();
+        for (x, z) in [(-40, -40), (-33, -31), (-32, -32), (-30, -32), (40, 40)] {
+            t.insert(DIM, x, z, &chunk(x, z));
+        }
+        t.unload_all();
+        let store = t.store(DIM).unwrap();
+        let order = |skip: &[(i32, i32)], limit| -> Vec<(i32, i32)> {
+            stored_near(&store, (-32, -32), 4, &skip.iter().copied().collect(), limit).0.iter().map(|c| c.pos).collect()
+        };
+        assert_eq!(order(&[], 10), [(-32, -32), (-33, -31), (-30, -32)]);
+        assert_eq!(order(&[(-32, -32)], 1), [(-33, -31)]);
+        assert!(stored_near(&store, (-32, -32), 4, &HashSet::new(), 2).1, "a third chunk is still waiting");
+    }
+
+    #[test]
+    fn a_cache_from_before_the_archive_is_imported_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("terrain/00000000000000aa");
+        std::fs::create_dir_all(&old).unwrap();
+        let frame = chunk(5, -6).framed().clone();
+        let patch = block(81, 64, -95, 3);
+        let mut file = LEGACY_MAGIC.to_vec();
+        file.extend_from_slice(&5i32.to_be_bytes());
+        file.extend_from_slice(&(-6i32).to_be_bytes());
+        file.extend_from_slice(&(frame.len() as u32).to_be_bytes());
+        file.extend_from_slice(&frame);
+        file.extend_from_slice(&1u16.to_be_bytes());
+        file.extend_from_slice(&(patch.raw.len() as u32).to_be_bytes());
+        file.extend_from_slice(&patch.raw);
+        std::fs::write(old.join("minecraft_overworld.bin"), file).unwrap();
+
+        let archive = Arc::new(Archive::open(&dir.path().join("world"), Default::default()).unwrap());
+        let mut t = Terrain::new(dir.path(), Some(archive), None);
+        t.set_world("00000000000000aa".into());
+        let got = t.store(DIM).unwrap().get(5, -6).unwrap().unwrap();
+        assert_eq!(got.base, frame);
+        assert_eq!(decode_patches(&got.patches)[0].raw, patch.raw);
+        assert_eq!(t.live(), 0, "imported chunks are archived, not loaded");
+        assert!(old.join("minecraft_overworld.bin.imported").exists());
+        assert!(!old.join("minecraft_overworld.bin").exists());
+    }
+
+    #[test]
+    fn without_an_archive_only_loaded_chunks_exist() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = Terrain::new(dir.path(), None, None);
+        t.set_world("00000000000000aa".into());
+        t.insert(DIM, 0, 0, &chunk(0, 0));
+        assert!(t.store(DIM).is_none());
+        assert_eq!(t.live_near(DIM, (0, 0), 2, &mut HashSet::new(), 8).len(), 1);
+        t.forget(DIM, 0, 0);
+        assert_eq!(t.live(), 0);
+    }
+
+    #[test]
+    fn ages_read_naturally() {
+        assert_eq!(age(now()), "just now");
+        assert_eq!(age(now() - 3 * 86_400), "3 days ago");
+        assert_eq!(age(now() - 3600 * 2), "2 hours ago");
+        assert_eq!(age(now() - 61 * 86_400), "2 months ago");
     }
 }

@@ -69,7 +69,10 @@ impl Tile {
             for z in 0..half {
                 for x in 0..half {
                     let i = (qz * half + z) * TILE + qx * half + x;
+                    // The first known column of each 2x2: a narrow explored route must stay visible
+                    // however far the map is zoomed out, so unknown never wins over known.
                     let j = 2 * (z * TILE + x);
+                    let j = [j, j + 1, j + TILE, j + TILE + 1].into_iter().find(|&j| c.block[j] != UNKNOWN).unwrap_or(j);
                     self.block[i] = c.block[j];
                     self.height[i] = c.height[j];
                     self.depth[i] = c.depth[j];

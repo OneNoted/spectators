@@ -7,7 +7,7 @@ export const UNKNOWN = 0xffff;
 const HEADER = 16;
 const CELLS = TILE * TILE;
 /** Loaded tiles kept (each holds ~2 MB on the GPU and ~1.6 MB of readable data). */
-const KEEP = 96;
+const KEEP = 40;
 const PARALLEL = 6;
 
 export const key = (level: number, x: number, z: number): string => `${level}/${x}/${z}`;
@@ -115,7 +115,8 @@ export class TileStore<T> {
   /** Tiles that were written since: their loaded copies are refetched when next drawn. */
   update(refs: TileRef[]): void {
     for (const [level, x, z, version] of refs) {
-      this.index.set(key(level, x, z), version);
+      // a listing fetched before a live update must not roll a tile back
+      this.index.set(key(level, x, z), Math.max(version, this.index.get(key(level, x, z)) ?? 0));
       this.maxLevel = Math.max(this.maxLevel, level);
     }
     this.changed();
@@ -128,7 +129,8 @@ export class TileStore<T> {
     let box: [number, number, number, number] | null = null;
     for (const k of this.index.keys()) {
       const [l, x, z] = k.split("/").map(Number) as [number, number, number];
-      const span = TILE * 2 ** l;
+      if (l !== 0) continue;
+      const span = TILE;
       const b: [number, number, number, number] = [x * span, z * span, (x + 1) * span, (z + 1) * span];
       box = box ? [Math.min(box[0], b[0]), Math.min(box[1], b[1]), Math.max(box[2], b[2]), Math.max(box[3], b[3])] : b;
     }

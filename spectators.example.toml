@@ -13,10 +13,10 @@ max_spectators = 16
 # Server-list privacy. Counts remain visible. Set a label to hide the subject name too.
 hide_watcher_names = true
 # public_subject_name = "Spectator cam"
-# How far spectators see, in chunks. They can roam anywhere the subject has been.
+# How far spectators see, in chunks. They can roam anywhere the subject has ever been.
 view_distance = 12
 
-# Approvals, the terrain cache and the lobby's registries live here (relative to this file).
+# Approvals, the world archive, the map index and the lobby's registries live here (relative to this file).
 data_dir = "data"
 
 # Unix socket for `spectators ctl ...` (default: $XDG_RUNTIME_DIR/spectators.sock).
@@ -26,7 +26,7 @@ data_dir = "data"
 # The tap inside the subject's client (see feeders/).
 addr = "127.0.0.1:25567"
 
-# Optional: (re)install the mineflayer tap through a bot control panel that evaluates JS
+# Optional: (re)install the mineflayer tap through a bot's local control API that evaluates JS
 # (`POST /cmd` with a `js <code>` body). Remove this section if you load the tap yourself.
 # [feed.inject]
 # control_panel = "127.0.0.1:3007"
@@ -38,10 +38,24 @@ admins = []
 # New players wait in the lobby until an admin lets them in (in game, or `spectators ctl approve <name>`).
 require_approval = false
 
-[terrain]
-# Keep chunks after the subject unloads them, so spectators can roam everywhere it's been.
-keep = true
-# Per dimension; the least recently seen chunks are dropped first.
-max_chunks = 40000
-# Save the cache to disk so it survives restarts.
-persist = true
+[archive]
+# Keep every chunk the subject ever loads, on disk under data/world, so spectators can fly through
+# the whole known world later. About 6.5 KB per chunk. Off: only what's loaded right now is visible.
+enabled = true
+# Memory for recently read archived chunks, shared by all spectators.
+cache_mb = 64
+
+[map]
+# The web map: http://127.0.0.1:25568 in a browser. It needs the archive.
+enabled = true
+# Anyone who can reach this address can see the whole stored world. Keep it on loopback, or put it
+# behind something that decides who gets in.
+listen = "127.0.0.1:25568"
+# Pins can be edited from this computer. Set a token to allow it from elsewhere too
+# (the map asks for it); with a token set, it is always required.
+# edit_token = "choose-something-long"
+# The world seed, if you know it: the map then marks the exact chunk where each structure can
+# generate. It is checked against the world, so a wrong seed is ignored.
+# seed = 0
+# Block colours of your own, in the format of assets/palette.txt.
+# palette = "palette.txt"
