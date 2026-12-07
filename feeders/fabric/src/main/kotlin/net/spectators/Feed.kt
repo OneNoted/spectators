@@ -157,8 +157,11 @@ internal class Feed(private val host: String, private val port: Int) {
 
     @Synchronized fun packet(rec: Recording, frame: Frame) {
         if (rec !== active) return
-        rec.history.add(frame)
-        if (rec.hello != null) send(frame)
+        val time = rec.history.add(frame)
+        if (rec.hello != null) {
+            time?.let(::send)
+            send(frame)
+        }
     }
 
     @Synchronized fun join(rec: Recording, hello: Frame) {

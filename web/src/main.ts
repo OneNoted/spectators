@@ -1,6 +1,6 @@
 // The map page: state, input and the panels around the map.
 
-import { Api, type Biome, type Blocks, type Cell, type Grid, type Info, type Marker, type Structure, type Subject, type World } from "./api";
+import { Api, type ArchiveHealth, type Biome, type Blocks, type Cell, type Grid, type Info, type Marker, type Structure, type Subject, type World } from "./api";
 import { age, bounds, clampScale, formatHash, levelFor, parseHash, scaleBar, toWorld, zoomAt, type Camera, type Size } from "./camera";
 import { Renderer, type GpuTile, type Layer } from "./gl";
 import { glyphPath, label, Overlay, sealColour, type Hit } from "./overlay";
@@ -699,6 +699,7 @@ async function start(): Promise<void> {
   requestAnimationFrame(frame);
   try {
     info = await api.info();
+    showArchiveHealth(info.archive);
   } catch (e) {
     notice.replaceChildren(el("h2", { textContent: "The map server isn't answering" }), el("p", { textContent: `${e instanceof Error ? e.message : String(e)}. Check that spectators is running, then reload.` }));
     notice.hidden = false;
@@ -750,7 +751,9 @@ async function start(): Promise<void> {
     markers(e) {
       if (world && e.world === world.id && e.dimension === dim) void loadMarkers();
     },
+    archive: showArchiveHealth,
     resync() {
+      void api.info().then((i) => showArchiveHealth(i.archive), () => {});
       if (!world) return;
       const [w, d] = [world.id, dim];
       void api.tiles(w, d).then(({ tiles: refs }) => world?.id === w && dim === d && tiles.update(refs), () => {});
@@ -773,6 +776,16 @@ async function start(): Promise<void> {
     exploreSpacing = info.sets.find((s) => s.name === explore)?.spacing ?? 34;
     if (!embedded) tabs.explore.click();
     else void refreshNear();
+  }
+}
+
+/** Lost archive writes mean holes in the stored world: say so where everyone looking at the map sees it. */
+function showArchiveHealth(health: ArchiveHealth | undefined): void {
+  const warning = $("archive-warning");
+  const dropped = health?.dropped ?? 0;
+  warning.hidden = dropped === 0;
+  if (dropped) {
+    warning.textContent = `The archive can't keep up: ${dropped.toLocaleString("en")} chunk ${dropped === 1 ? "write was" : "writes were"} dropped since the server started. Those chunks are missing here until the player loads them again.`;
   }
 }
 

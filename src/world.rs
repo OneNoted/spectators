@@ -251,6 +251,7 @@ impl World {
     /// A new feed session: forget everything about the last one (terrain stays cached).
     pub fn reset(&mut self) {
         self.clear_play();
+        self.terrain.begin_replay();
         self.subject_extras.clear();
         self.config.clear();
         self.ready = false;
@@ -329,7 +330,7 @@ impl World {
                 self.in_play = true;
                 if let Some(info) = parse_login(body) {
                     self.dimension = info.dimension;
-                    self.terrain.set_world(format!("{:016x}", info.seed as u64));
+                    self.terrain.enter(info.seed);
                     self.describe_dimension(info.dimension_type);
                 }
                 self.login = Some(p.raw.clone());
@@ -553,6 +554,7 @@ impl World {
     }
 
     pub fn mark_ready(&mut self) -> bool {
+        self.terrain.end_replay();
         self.ready = self.login.is_some() && self.subject.is_some();
         self.ready
     }

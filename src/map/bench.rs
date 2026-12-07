@@ -44,6 +44,7 @@ pub fn stats(root: &Path) -> Result<()> {
     let sql = "SELECT world,name,chunks,(SELECT count(*) FROM tile WHERE dim=d.id),
         (SELECT count(*) FROM poi WHERE dim=d.id),(SELECT count(*) FROM hint WHERE dim=d.id)
         FROM dimension d ORDER BY world,name";
+    let mut out = String::new();
     for (world, name, chunks, tiles, pois, hints) in q::rows(&db, sql, [], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -54,10 +55,12 @@ pub fn stats(root: &Path) -> Result<()> {
             r.get::<_, i64>(5)?,
         ))
     })? {
-        println!("{world} {name}: {chunks} chunks, {tiles} tiles, {pois} POIs, {hints} hints");
+        out += &format!("{world} {name}: {chunks} chunks, {tiles} tiles, {pois} POIs, {hints} hints\n");
     }
-    println!("index.sqlite: {} bytes", fs::metadata(root.join("index.sqlite"))?.len());
-    println!("tile files: {} bytes", size(&root.join("tiles"))?.0);
+    out += &format!("index.sqlite: {} bytes\n", fs::metadata(root.join("index.sqlite"))?.len());
+    out += &format!("tile files: {} bytes\n", size(&root.join("tiles"))?.0);
+    // piped into `head` or `grep -q`, the reader may be gone already: that's not an error
+    let _ = std::io::Write::write_all(&mut std::io::stdout(), out.as_bytes());
     Ok(())
 }
 fn noise(mut n: u32) -> u32 {

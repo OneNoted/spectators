@@ -30,6 +30,17 @@ pub enum Ingest {
     Seen { world: Arc<str>, dimension: Arc<str>, x: i32, z: i32, seen: u32 },
 }
 
+/// A world's name in the archive and on the map: the hashed seed the server sends, as 16 hex
+/// digits, after the configured `[archive] world_id` if there is one.
+pub fn world_key(id: Option<&str>, hashed_seed: i64) -> String {
+    let seed = format!("{:016x}", hashed_seed as u64);
+    id.map_or(seed.clone(), |id| format!("{id}-{seed}"))
+}
+/// The hashed-seed part of a world's name.
+pub fn hashed_seed(world: &str) -> &str {
+    world.rsplit('-').next().unwrap_or(world)
+}
+
 pub fn now() -> u32 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32)
 }
@@ -210,16 +221,67 @@ pub struct Terrain {
     /// Where the terrain cache lived before the archive; imported once.
     legacy: PathBuf,
     world: Option<Arc<str>>,
+    /// `[archive] world_id`: tells worlds with the same seed apart.
+    world_id: Option<String>,
     dims: HashMap<String, Dimension>,
     index: Option<Sender<Ingest>>,
+    /// The tap's last word on when the subject received its packets (unix seconds), and when
+    /// we heard it.
+    clock: Option<(u32, std::time::Instant)>,
+    /// The tap is replaying packets from before it connected: the archive may know better.
+    replaying: bool,
 }
 
 impl Terrain {
     pub fn new(data_dir: &Path, archive: Option<Arc<Archive>>, index: Option<Sender<Ingest>>) -> Self {
-        Terrain { archive, legacy: data_dir.join("terrain"), world: None, dims: HashMap::new(), index }
+        Terrain {
+            archive,
+            legacy: data_dir.join("terrain"),
+            world: None,
+            world_id: None,
+            dims: HashMap::new(),
+            index,
+            clock: None,
+            replaying: false,
+        }
+    }
+    pub fn with_world_id(mut self, id: Option<String>) -> Self {
+        self.world_id = id;
+        self
+    }
+    /// The subject joined a world with this hashed seed.
+    pub fn enter(&mut self, hashed_seed: i64) {
+        self.set_world(world_key(self.world_id.as_deref(), hashed_seed));
     }
 
-    /// Switch to a world (identified by its hashed seed).
+    /// The tap says when the subject received the packets that follow.
+    pub fn set_time(&mut self, unix: u32) {
+        self.clock = Some((unix, std::time::Instant::now()));
+    }
+    /// A feed session starts by replaying what the subject received before the tap connected.
+    /// Until `end_replay`, nothing older than what the archive already holds is written.
+    pub fn begin_replay(&mut self) {
+        self.clock = None;
+        self.replaying = true;
+    }
+    pub fn end_replay(&mut self) {
+        self.replaying = false;
+    }
+    /// When the subject saw what is being applied: the tap's time if it sends one, else now. The
+    /// tap's time runs on between its messages and is never later than our own clock, so a tap
+    /// that goes quiet, or a fast clock over there, can't date things wrongly.
+    fn stamp(&self) -> u32 {
+        let now = now();
+        self.clock.map_or(now, |(unix, heard)| unix.saturating_add(heard.elapsed().as_secs() as u32).min(now))
+    }
+    /// During a replay: the archive already has this chunk from a later moment, so writing this
+    /// state would roll it back. Replaying a session the archive has seen is then a no-op.
+    /// Only a replay asks the archive (which may read a region's header): live writes never wait.
+    fn outdated(&self, store: &Store, x: i32, z: i32, seen: u32) -> bool {
+        self.replaying && matches!(store.seen(x, z), Ok(Some(stored)) if stored > seen)
+    }
+
+    /// Switch to a world, by its name (see `world_key`).
     pub fn set_world(&mut self, world: String) {
         if self.world.as_deref() == Some(world.as_str()) {
             return;
@@ -267,10 +329,13 @@ impl Terrain {
 
     pub fn insert(&mut self, dim: &str, x: i32, z: i32, chunk: &Packet) {
         let frame = chunk.framed().clone();
-        let seen = now();
+        let seen = self.stamp();
         let d = self.dim(dim);
         d.live.insert((x, z), Chunk::new(frame.clone()));
         let Some(store) = d.store.clone() else { return };
+        if self.outdated(&store, x, z, seen) {
+            return;
+        }
         store.put(x, z, frame.clone(), Bytes::new(), seen, PROTOCOL as u16);
         let d = &self.dims[dim];
         if let Some((world, dimension)) = self.ids(d) {
@@ -304,7 +369,10 @@ impl Terrain {
     fn settle(&self, dim: &str, x: i32, z: i32, c: &Chunk, left: bool) {
         let d = &self.dims[dim];
         let (Some(store), Some((world, dimension))) = (&d.store, self.ids(d)) else { return };
-        let seen = now();
+        let seen = self.stamp();
+        if self.outdated(store, x, z, seen) {
+            return;
+        }
         if c.dirty {
             let patches = encode_patches(&c.patches());
             store.put_patches(x, z, patches.clone(), seen);
@@ -327,7 +395,10 @@ impl Terrain {
     /// Record that everything loaded is still being seen now, so a subject that stays put for
     /// days doesn't make its surroundings look old. Never blocks.
     pub fn still_seen(&mut self) {
-        let seen = now();
+        if self.replaying {
+            return;
+        }
+        let seen = self.stamp();
         for d in self.dims.values() {
             let (Some(store), Some((world, dimension))) = (&d.store, self.ids(d)) else { continue };
             for (&(x, z), c) in d.live.iter().filter(|(_, c)| !c.dirty) {
@@ -338,6 +409,10 @@ impl Terrain {
     }
     /// Queue the updates of chunks that changed since the last checkpoint. Never blocks.
     pub fn checkpoint(&mut self) {
+        // mid-replay, loaded chunks are in a state from the past: the replay's own unloads settle them
+        if self.replaying {
+            return;
+        }
         let dims: Vec<String> = self.dims.keys().cloned().collect();
         for dim in dims {
             let dirty: Vec<(i32, i32)> = self.dims[&dim].live.iter().filter(|(_, c)| c.dirty).map(|(k, _)| *k).collect();
@@ -378,7 +453,7 @@ impl Terrain {
     /// Move a terrain cache from before the archive (`terrain/<world>/<dimension>.bin`) into it.
     fn import_legacy(&self, world: &Arc<str>, d: &Dimension) {
         let Some(store) = &d.store else { return };
-        let path = self.legacy.join(&**world).join(format!("{}.bin", d.name.replace([':', '/'], "_")));
+        let path = self.legacy.join(hashed_seed(world)).join(format!("{}.bin", d.name.replace([':', '/'], "_")));
         let Ok(chunks) = load_legacy(&path) else { return };
         let seen = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         let seen = seen.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or_else(now, |t| t.as_secs() as u32);
@@ -554,6 +629,57 @@ mod tests {
     }
 
     #[test]
+    fn a_replay_never_rolls_the_archive_back() {
+        let (_dir, _archive, mut t, rx) = archived();
+        let stored = |t: &mut Terrain| t.store(DIM).unwrap().get(5, 5).unwrap().unwrap();
+        let start = now() - 3600;
+        // live, an hour ago: the subject loads a chunk, changes a block and leaves
+        t.set_time(start);
+        t.insert(DIM, 5, 5, &chunk(5, 5));
+        t.patch(DIM, 5, 5, &block(81, 64, 81, 9));
+        t.set_time(start + 60);
+        t.forget(DIM, 5, 5);
+        assert_eq!((stored(&mut t).seen, decode_patches(&stored(&mut t).patches).len()), (start + 60, 1));
+        let events = rx.try_iter().count();
+
+        // the feed reconnects and replays the session from its start
+        t.begin_replay();
+        t.set_time(start);
+        t.insert(DIM, 5, 5, &chunk(5, 5));
+        assert!(t.is_live(DIM, 5, 5), "spectators still get the replayed chunk");
+        assert_eq!(decode_patches(&stored(&mut t).patches).len(), 1, "the archived update survives the old base");
+        t.checkpoint();
+        t.still_seen();
+        t.forget(DIM, 5, 5);
+        assert_eq!(stored(&mut t).seen, start + 60);
+        assert_eq!(rx.try_iter().count(), 0, "the map hears nothing about what it already has");
+
+        // then reaches what the subject did while the feed was away
+        t.set_time(start + 120);
+        t.insert(DIM, 5, 5, &chunk(5, 5));
+        assert_eq!((stored(&mut t).seen, stored(&mut t).patches.len()), (start + 120, 0));
+        t.end_replay();
+        t.patch(DIM, 5, 5, &block(81, 64, 81, 10));
+        t.checkpoint();
+        assert_eq!(decode_patches(&stored(&mut t).patches).len(), 1);
+        assert!(events > 0 && rx.try_iter().count() == 2);
+    }
+
+    #[test]
+    fn the_taps_clock_dates_what_it_replays_and_ours_dates_the_rest() {
+        let (_dir, _archive, mut t, _rx) = archived();
+        t.begin_replay();
+        t.insert(DIM, 1, 1, &chunk(1, 1));
+        assert!(now() - t.store(DIM).unwrap().seen(1, 1).unwrap().unwrap() < 5, "a tap without a clock: when we heard it");
+        t.set_time(now() - 86_400);
+        t.insert(DIM, 2, 2, &chunk(2, 2));
+        assert!(now() - t.store(DIM).unwrap().seen(2, 2).unwrap().unwrap() >= 86_400);
+        t.set_time(now() + 86_400);
+        t.insert(DIM, 3, 3, &chunk(3, 3));
+        assert!(t.store(DIM).unwrap().seen(3, 3).unwrap().unwrap() <= now(), "nothing is seen in the future");
+    }
+
+    #[test]
     fn stored_chunks_come_nearest_first_within_the_view() {
         let (_dir, _archive, mut t, _rx) = archived();
         for (x, z) in [(-40, -40), (-33, -31), (-32, -32), (-30, -32), (40, 40)] {
@@ -614,6 +740,23 @@ mod tests {
         assert_eq!(t.live(), 0, "imported chunks are archived, not loaded");
         assert!(old.join("minecraft_overworld.bin.imported").exists());
         assert!(!old.join("minecraft_overworld.bin").exists());
+    }
+
+    #[test]
+    fn a_world_id_keeps_worlds_with_the_same_seed_apart() {
+        assert_eq!(world_key(None, -2), "fffffffffffffffe");
+        assert_eq!(world_key(Some("survival"), 0xaa), "survival-00000000000000aa");
+        assert_eq!(hashed_seed("my-server-00000000000000aa"), "00000000000000aa");
+        assert_eq!(hashed_seed("00000000000000aa"), "00000000000000aa");
+
+        let dir = tempfile::tempdir().unwrap();
+        let archive = Arc::new(Archive::open(&dir.path().join("world"), Default::default()).unwrap());
+        let mut t = Terrain::new(dir.path(), Some(archive.clone()), None).with_world_id(Some("survival".into()));
+        t.enter(0xaa);
+        t.insert(DIM, 0, 0, &chunk(0, 0));
+        assert_eq!(t.store(DIM).unwrap().world(), "survival-00000000000000aa");
+        archive.flush().unwrap();
+        assert!(dir.path().join("world/survival-00000000000000aa/minecraft_overworld").is_dir());
     }
 
     #[test]

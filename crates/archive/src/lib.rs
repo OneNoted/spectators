@@ -138,6 +138,7 @@ struct Queue {
     flight_bytes: usize,
     replies: Vec<Reply>,
     dropped: u64,
+    drop_warned: Option<Instant>,
     closed: bool,
     epoch: u64,
     cache: Lru<(Key, usize), Chunk>,
@@ -255,7 +256,13 @@ impl Shared {
             && !q.queued.get(&key).is_some_and(|r| r.contains_key(&id))
             && !q.flight.get(&key).is_some_and(|r| r.contains_key(&id))
         {
+            // The feed must not wait for a disk that can't keep up, so the write is lost. Say so.
             q.dropped += 1;
+            if q.drop_warned.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
+                q.drop_warned = Some(Instant::now());
+                let pending_bytes = q.queued_bytes + q.flight_bytes;
+                tracing::warn!(dropped = q.dropped, pending_bytes, "archive write queue is full: chunk writes are being dropped");
+            }
             return;
         }
         q.insert(key, id, change);
@@ -493,6 +500,7 @@ impl Archive {
                 flight_bytes: 0,
                 replies: Vec::new(),
                 dropped: 0,
+                drop_warned: None,
                 closed: false,
                 epoch: 0,
                 cache: Lru::new(options.cache_bytes),
@@ -703,6 +711,16 @@ impl Dimension {
         let disk = lease.handle.read().unwrap();
         Ok(disk.as_ref().is_some_and(|d| d.slots[id].base_off != 0)
             || self.shared.queue.lock().unwrap().pending(key, id).is_some_and(|c| c.base.is_some()))
+    }
+
+    /// When the stored chunk was last seen, counting writes that are still queued.
+    pub fn seen(&self, x: i32, z: i32) -> io::Result<Option<u32>> {
+        let (key, id) = self.address(x, z);
+        let lease = self.shared.region(key, false)?;
+        let disk = lease.handle.read().unwrap();
+        let stored = disk.as_ref().map(|d| d.slots[id]).filter(|s| s.base_off != 0).map(|s| s.seen);
+        let pending = self.shared.queue.lock().unwrap().pending(key, id);
+        Ok(pending.filter(|c| c.base.is_some() || stored.is_some()).map(|c| c.seen).or(stored))
     }
 
     pub fn region(&self, rx: i32, rz: i32) -> io::Result<Option<RegionInfo>> {

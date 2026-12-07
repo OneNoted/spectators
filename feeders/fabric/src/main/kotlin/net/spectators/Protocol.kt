@@ -9,7 +9,7 @@ internal const val MAX_BACKLOG = 96 * 1024 * 1024
 
 internal enum class Kind(val id: Int) {
     HELLO(1), CONFIG(2), PLAY(3), POSE(4), STATUS(5), CHAT(6), HISTORY_DONE(7),
-    POSITIONS(8), SWING(9), DIG(10), EQUIPMENT(11), OFFLINE(12), INVENTORY(13)
+    POSITIONS(8), SWING(9), DIG(10), EQUIPMENT(11), OFFLINE(12), INVENTORY(13), TIME(14)
 }
 
 internal class Frame(val kind: Kind, val bytes: ByteArray = byteArrayOf()) {
@@ -21,6 +21,9 @@ internal class Frame(val kind: Kind, val bytes: ByteArray = byteArrayOf()) {
         out.write(bytes)
     }
 }
+
+/** When the packets after it were received (unix ms), so a replay is dated by when it happened. */
+internal fun time(millis: Long) = Frame(Kind.TIME, ByteBuffer.allocate(8).putLong(millis).array())
 
 internal fun json(kind: Kind, value: Any) = Frame(kind, gson.toJson(value).toByteArray(Charsets.UTF_8))
 
@@ -64,6 +67,7 @@ internal class History private constructor(private val budget: Int, inherited: M
         private set
     private var used = pinned
     private var receivedLogin = false
+    private var stamped = -1L // the second the last TIME frame told
     var replayable = true
         private set
 
@@ -81,24 +85,30 @@ internal class History private constructor(private val budget: Int, inherited: M
         page.append(frame)
     }
 
-    fun add(frame: Frame) {
-        if (!replayable) return
+    /** Record a packet received at [now] (unix ms). Returns the TIME frame placed before it, if one was due. */
+    fun add(frame: Frame, now: Long = System.currentTimeMillis()): Frame? {
+        if (!replayable) return null
         if (frame.kind == Kind.CONFIG) trackRegistry(frame)
         val pages: MutableList<Page> = if (receivedLogin) play else bootstrap
-        val cost = frame.size + 32
+        val tail = pages.lastOrNull()
+        val fresh = tail == null || tail.frames.size >= 256 || tail.cost >= 256 * 1024
+        // One TIME per second of packets, and one at the head of every page: a page that outlives
+        // the ones before it still says when its packets arrived.
+        val stamp = if (fresh || now / 1000 != stamped) time(now) else null
+        val cost = frame.size + 32 + (stamp?.let { it.size + 32 } ?: 0)
         if (!receivedLogin && pinned + cost > budget) {
             replayable = false
             bootstrap.clear()
             updated.clear()
             baseline.clear()
-            return
+            return null
         }
-        val tail = pages.lastOrNull()
-        val page = if (tail == null || tail.frames.size >= 256 || tail.cost >= 256 * 1024)
-            Page().also(pages::add) else tail
+        val page = if (fresh) Page().also(pages::add) else tail!!
+        stamp?.let(page::append)
         page.append(frame)
+        stamped = now / 1000
         used += cost
-        wireBytes += frame.size
+        wireBytes += frame.size + (stamp?.size ?: 0)
         if (!receivedLogin) {
             pinned += cost
             // ClientboundLoginPacket, protocol 777. Keep configuration and join-game across eviction.
@@ -109,6 +119,7 @@ internal class History private constructor(private val budget: Int, inherited: M
             used -= evicted.cost
             wireBytes -= evicted.wireBytes
         }
+        return stamp
     }
 
     // The channel is done writing this epoch. Reuse its registry pages by reference.

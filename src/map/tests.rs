@@ -244,6 +244,7 @@ async fn read_api_and_marker_auth() -> Result<()> {
         let r = http::router(m.clone(), hub, tokio::sync::watch::channel(None).1);
         let info = get(&r, "/api/info").await?;
         assert_eq!(info["can_edit"], token.is_none());
+        assert_eq!(info["archive"]["dropped"], 0, "the map can tell when archive writes were lost");
         assert_eq!(info["worlds"][0]["seed_known"], true);
         assert_eq!(info["worlds"][0]["dimensions"][0]["chunks"], 5);
         let refs = get(&r, &format!("{base}/tiles")).await?;

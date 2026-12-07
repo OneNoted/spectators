@@ -19,8 +19,17 @@ export interface StructureSet {
   spacing: number;
   separation: number;
 }
+/** What the archive couldn't keep since the server started. */
+export interface ArchiveHealth {
+  /** Chunk writes dropped because the write queue was full: missing until the player loads them again. */
+  dropped: number;
+  /** Failed writes; these stay queued and are retried. */
+  write_errors: number;
+  pending_bytes: number;
+}
 export interface Info {
   version: string;
+  archive: ArchiveHealth;
   worlds: World[];
   kinds: string[];
   structures: string[];
@@ -130,11 +139,12 @@ export class Api {
   deleteMarker = (id: number) => this.json<void>(`/api/markers/${id}`, { method: "DELETE" });
 
   /** Live updates: where the player is, and which tiles or markers changed. */
-  events(on: { subject(s: Subject | null): void; tiles(e: { world: string; dimension: string; tiles: TileRef[] }): void; markers(e: { world: string; dimension: string }): void; resync(): void }): EventSource {
+  events(on: { subject(s: Subject | null): void; tiles(e: { world: string; dimension: string; tiles: TileRef[] }): void; markers(e: { world: string; dimension: string }): void; archive(e: ArchiveHealth): void; resync(): void }): EventSource {
     const es = new EventSource(this.base + "/api/events");
     es.addEventListener("subject", (e) => on.subject(JSON.parse((e as MessageEvent<string>).data) as Subject | null));
     es.addEventListener("tiles", (e) => on.tiles(JSON.parse((e as MessageEvent<string>).data)));
     es.addEventListener("markers", (e) => on.markers(JSON.parse((e as MessageEvent<string>).data)));
+    es.addEventListener("archive", (e) => on.archive(JSON.parse((e as MessageEvent<string>).data)));
     // we fell behind (or the connection dropped and came back): some updates were missed
     es.addEventListener("resync", () => on.resync());
     let opened = false;

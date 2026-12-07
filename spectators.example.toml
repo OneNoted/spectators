@@ -44,6 +44,11 @@ require_approval = false
 enabled = true
 # Memory for recently read archived chunks, shared by all spectators.
 cache_mb = 64
+# A world is known by the hashed seed the game server sends. Two worlds with the same seed (a server
+# that was reset, two servers running the same map) would share one archive; a name here keeps them
+# apart: the world is then stored as <world_id>-<hashed seed>. Letters, digits, '_' and '-'.
+# What was archived before the name was set stays where it is, under the hash alone.
+# world_id = "survival"
 
 [map]
 # The web map: http://127.0.0.1:25568 in a browser. It needs the archive.

@@ -65,11 +65,11 @@ class ProtocolTest {
         val packs = Frame(Kind.CONFIG, byteArrayOf(15))
         val registry = Frame(Kind.CONFIG, byteArrayOf(7, 1))
         val tags = Frame(Kind.CONFIG, byteArrayOf(14, 1))
-        listOf(packs, registry, tags, Frame(Kind.PLAY, byteArrayOf(0x32))).forEach(initial::add)
+        listOf(packs, registry, tags, Frame(Kind.PLAY, byteArrayOf(0x32))).forEach { initial.add(it) }
         val next = initial.reconfigured()
         val finish = Frame(Kind.CONFIG, byteArrayOf(3))
         next.add(finish)
-        assertEquals(listOf(packs, registry, tags, finish), next.snapshot().flatten())
+        assertEquals(listOf(packs, registry, tags, finish), next.packets())
         val replacement = Frame(Kind.CONFIG, byteArrayOf(7, 2))
         val third = next.reconfigured()
         third.add(replacement)
@@ -83,13 +83,33 @@ class ProtocolTest {
         val login = Frame(Kind.PLAY, byteArrayOf(0x32))
         history.add(config)
         history.add(login)
-        val first = history.snapshot()
+        val first = history.packets()
         repeat(200) { history.add(Frame(Kind.PLAY, byteArrayOf(3, it.toByte()))) }
-        val replay = history.snapshot().flatten()
-        assertEquals(listOf(config, login), first.flatten())
+        val replay = history.packets()
+        assertEquals(listOf(config, login), first)
         assertEquals(listOf(config, login), replay.take(2))
         assertEquals(199.toByte(), replay.last().bytes.last())
         assertTrue(replay.size < 202)
-        assertEquals(replay.sumOf { it.size }, history.wireBytes)
+        assertEquals(history.snapshot().flatten().sumOf { it.size }, history.wireBytes)
     }
+
+    @Test fun historyDatesItsPacketsOncePerSecondAndAtTheHeadOfEveryPage() {
+        val history = History()
+        val packet = { n: Int -> Frame(Kind.PLAY, byteArrayOf(3, n.toByte())) }
+        val first = history.add(Frame(Kind.PLAY, byteArrayOf(0x32)), 5_000)
+        assertEquals("00000009" + "0e" + "0000000000001388", HexFormat.of().formatHex(wire(first!!)))
+        assertNotNull(history.add(packet(0), 5_000), "play packets start a page of their own after the login")
+        assertNull(history.add(packet(1), 5_999), "the same second needs no new TIME")
+        assertArrayEquals(time(6_000).bytes, history.add(packet(2), 6_000)!!.bytes)
+        // 256 frames fill a page; the next packet opens one, which dates itself
+        var dated = 0
+        repeat(300) { if (history.add(packet(it), 6_500) != null) dated++ }
+        assertEquals(1, dated)
+        val kinds = history.snapshot().map { page -> page.first().kind }
+        assertTrue(kinds.all { it == Kind.TIME }, "every page starts with its time")
+        assertEquals(history.snapshot().flatten().sumOf { it.size }, history.wireBytes)
+    }
+
+    private fun History.packets() = snapshot().flatten().filter { it.kind != Kind.TIME }
+    private fun wire(frame: Frame) = ByteArrayOutputStream().also { frame.write(DataOutputStream(it)) }.toByteArray()
 }

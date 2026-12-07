@@ -113,7 +113,7 @@ pub struct Hub {
 impl Hub {
     /// `archive` keeps every chunk for good; `index` is the map's ear on what gets stored.
     pub fn new(cfg: &Config, archive: Option<Arc<Archive>>, index: Option<std::sync::mpsc::Sender<Ingest>>) -> Self {
-        let terrain = Terrain::new(&cfg.data_dir, archive.clone(), index);
+        let terrain = Terrain::new(&cfg.data_dir, archive.clone(), index).with_world_id(cfg.archive.world_id.clone());
         Hub {
             settings: Settings {
                 view_distance: cfg.view_distance,
@@ -318,6 +318,10 @@ impl Hub {
         *self.saved.lock().unwrap() = Some(saved);
         tracing::info!("watching {}", subject.username);
         let _ = self.notice_tx.send(Notice::WorldReady);
+    }
+    /// The packets that follow were received by the subject at this time (unix milliseconds).
+    pub fn on_time(&self, millis: u64) {
+        self.world.state().terrain.set_time(u32::try_from(millis / 1000).unwrap_or(u32::MAX));
     }
     pub fn on_pose(&self, pose: Pose) {
         let mut w = self.world.state();
