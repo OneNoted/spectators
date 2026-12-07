@@ -1,56 +1,48 @@
-/* The map's chrome is set in Catppuccin: Mocha in the dark, Latte in the light, or whichever the
-   system asks for. The terrain is the world's own colours and stays as it is in every theme; so do
-   the marks drawn on it. Red, green and yellow are kept for things that mean something. */
+/* A dark sheet and a light one, from five colours: a deep burgundy, ivory, a blue for whatever
+   can be acted on, and a red and a yellow kept for things that mean something. The terrain is the
+   world's own colours and stays as it is in both; so do the marks drawn on it. */
+
+@font-face {
+  font-family: "Inter Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("inter.woff2") format("woff2-variations");
+}
 
 :root {
   color-scheme: dark;
-  --crust: #11111b;
-  --mantle: #181825;
-  --base: #1e1e2e;
-  --surface0: #313244;
-  --surface1: #45475a;
-  --overlay: #7f849c;
-  --subtext: #a6adc8;
-  --text: #cdd6f4;
-  --blue: #89b4fa;
-  --mauve: #cba6f7;
-  --green: #a6e3a1;
-  --red: #f38ba8;
-  --yellow: #f9e2af;
-  --peach: #fab387;
+  --burgundy: #19000b;
+  --ivory: #f2eddf;
+  --blue: #47adb2;
+  --red: #eb7254;
+  --yellow: #ffdf80;
   /* what the panels are made of */
-  --panel: var(--mantle);
-  --panel-deep: var(--surface0);
-  --field: var(--crust);
-  --edge: var(--surface1);
-  --rule: var(--surface0);
-  --on-accent: var(--crust);
-  --shadow: 0 8px 28px rgb(0 0 0 / 0.45);
-  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
-  --mono: "JetBrains Mono", "JetBrainsMono Nerd Font", "JetBrainsMono NF", ui-monospace, "Cascadia Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace;
+  --ground: var(--burgundy);
+  --text: var(--ivory);
+  --panel: var(--ground);
+  --panel-deep: color-mix(in srgb, var(--text) 9%, var(--ground));
+  --field: color-mix(in srgb, #000 30%, var(--ground));
+  --edge: color-mix(in srgb, var(--text) 22%, var(--ground));
+  --rule: color-mix(in srgb, var(--text) 12%, var(--ground));
+  --overlay: color-mix(in srgb, var(--text) 45%, var(--ground));
+  --subtext: color-mix(in srgb, var(--text) 68%, var(--ground));
+  --on-accent: var(--burgundy);
+  --shadow: 0 10px 30px rgb(0 0 0 / 0.5);
+  --sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --radius: 10px;
   --gap: 12px;
 }
-:root[data-theme="latte"] {
+:root[data-theme="light"] {
   color-scheme: light;
-  --crust: #dce0e8;
-  --mantle: #e6e9ef;
-  --base: #eff1f5;
-  --surface0: #ccd0da;
-  --surface1: #bcc0cc;
-  --overlay: #8c8fa1;
-  --subtext: #6c6f85;
-  --text: #4c4f69;
-  --blue: #1e66f5;
-  --mauve: #8839ef;
-  --green: #40a02b;
-  --red: #d20f39;
-  --yellow: #df8e1d;
-  --peach: #fe640b;
-  --panel: var(--base);
-  --panel-deep: var(--crust);
+  --ground: var(--ivory);
+  --text: var(--burgundy);
   --field: #ffffff;
-  --on-accent: #ffffff;
-  --shadow: 0 8px 24px rgb(76 79 105 / 0.28);
+  --blue: #2f8a8f;
+  --red: #c9462a;
+  --yellow: #a8790a;
+  --shadow: 0 10px 26px rgb(25 0 11 / 0.22);
 }
 
 * {
@@ -62,7 +54,7 @@ body {
   margin: 0;
   overflow: hidden;
   /* land nobody has seen, as gl.ts draws it */
-  background: #181825;
+  background: #19000b;
   color: var(--text);
   font: 14px/1.45 var(--sans);
   -webkit-text-size-adjust: 100%;
@@ -100,7 +92,7 @@ body {
   position: fixed;
   background: var(--panel);
   border: 1px solid var(--edge);
-  border-radius: 8px;
+  border-radius: var(--radius);
   box-shadow: var(--shadow);
 }
 button,
@@ -185,7 +177,8 @@ input[type="checkbox"] {
   border-bottom: 1px solid var(--edge);
 }
 #title {
-  font: 600 15px/1.3 var(--mono);
+  font: 650 16px/1.3 var(--sans);
+  letter-spacing: -0.01em;
   margin: 0;
   flex: 1;
   white-space: nowrap;
@@ -292,7 +285,7 @@ input[type="checkbox"] {
   display: grid;
   place-items: center;
   /* as on the map: a dark disc, the glyph in its kind's colour */
-  background: #11111b;
+  background: #19000b;
 }
 .seal svg {
   width: 16px;
@@ -347,8 +340,8 @@ input[type="checkbox"] {
   height: 10px;
   border: 1px solid var(--overlay);
   border-radius: 2px;
-  border-color: #11111b;
-  background: linear-gradient(#fab387 0 34%, #11111b 34% 46%, #fab387 46%);
+  border-color: #19000b;
+  background: linear-gradient(#c9a36a 0 34%, #19000b 34% 46%, #c9a36a 46%);
   justify-self: center;
 }
 /* who is here: the watched players as their arrow, the players they see as their ringed dot */
@@ -369,9 +362,9 @@ input[type="checkbox"] {
 .places .who.player {
   width: 12px;
   height: 12px;
-  border: 2px solid var(--mauve);
+  border: 2px solid var(--yellow);
   border-radius: 50%;
-  background: radial-gradient(var(--mauve) 0 2px, transparent 2.5px);
+  background: radial-gradient(var(--yellow) 0 2px, transparent 2.5px);
 }
 .places .who.away {
   opacity: 0.5;
@@ -427,50 +420,50 @@ legend {
   content: "";
   display: block;
   box-sizing: border-box;
-  border: 1px solid #11111b;
+  border: 1px solid #19000b;
 }
 .key.subject::before {
   width: 10px;
   height: 12px;
   border: 0;
-  background: #89b4fa;
+  background: #47adb2;
   clip-path: polygon(50% 0, 100% 100%, 50% 78%, 0 100%);
 }
 .key.player::before {
   width: 11px;
   height: 11px;
-  border: 2px solid #11111b;
+  border: 2px solid #19000b;
   border-radius: 50%;
-  background: radial-gradient(#11111b 0 1.5px, #cba6f7 2px);
+  background: radial-gradient(#19000b 0 1.5px, #ffdf80 2px);
 }
 .key.monster::before {
   width: 8px;
   height: 8px;
-  background: #f38ba8;
+  background: #eb7254;
   rotate: 45deg;
 }
 .key.creature::before {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #cdd6f4;
+  background: #f2eddf;
 }
 .key.thing::before {
   width: 7px;
   height: 7px;
-  background: #9399b2;
+  background: #a89f96;
 }
 .key.crate::before {
   width: 11px;
   height: 8px;
   border-radius: 2px;
-  background: linear-gradient(#fab387 0 34%, #11111b 34% 46%, #fab387 46%);
+  background: linear-gradient(#c9a36a 0 34%, #19000b 34% 46%, #c9a36a 46%);
 }
 .key.below::before {
   width: 8px;
   height: 8px;
   background: none;
-  border: 1.5px solid #f38ba8;
+  border: 1.5px solid #eb7254;
   rotate: 45deg;
 }
 .key.place::before {
@@ -478,8 +471,8 @@ legend {
   height: 11px;
   border-radius: 50%;
   border: 0;
-  background: #11111b;
-  box-shadow: inset 0 0 0 1.5px #585b70;
+  background: #19000b;
+  box-shadow: inset 0 0 0 1.5px #6b5560;
 }
 #layers label span:first-of-type {
   order: 1;
@@ -776,7 +769,7 @@ dialog.slip {
   color: var(--text);
 }
 dialog::backdrop {
-  background: rgb(17 17 27 / 0.6);
+  background: rgb(25 0 11 / 0.6);
 }
 dialog h2 {
   margin: 0 0 10px;

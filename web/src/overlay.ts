@@ -26,19 +26,19 @@ const GLYPHS: Record<string, string> = {
 const FALLBACK = "M8 4.400a3.600 3.600 0 1 0 0 7.200 3.600 3.600 0 0 0 0-7.200z";
 /** Glyph colours by where a structure belongs: above ground, underground, nether, end, player-made. */
 const SEALS: Record<string, string> = {
-  village: "#fab387",
-  library: "#fab387",
-  base: "#89b4fa",
-  portal: "#cba6f7",
-  ruined_portal: "#cba6f7",
-  fortress: "#eba0ac",
-  bastion: "#eba0ac",
-  end_city: "#f5c2e7",
-  end_gateway: "#f5c2e7",
-  monument: "#94e2d5",
-  stronghold: "#74c7ec",
+  village: "#ffdf80",
+  library: "#ffdf80",
+  base: "#47adb2",
+  portal: "#47adb2",
+  ruined_portal: "#47adb2",
+  fortress: "#eb7254",
+  bastion: "#eb7254",
+  end_city: "#ffffff",
+  end_gateway: "#ffffff",
+  monument: "#ffffff",
+  stronghold: "#ffffff",
 };
-const UNDERGROUND = "#bac2de";
+const UNDERGROUND = "#f2eddf";
 const paths = new Map<string, Path2D>();
 const glyph = (kind: string): Path2D => {
   let p = paths.get(kind);
@@ -81,11 +81,11 @@ export type Hit =
 
 /** How each class of entity is drawn, bottom to top, and the scale (pixels per block) it appears from: a zoomed-out map stays a map. */
 const MARKS: Record<EntityClass, { colour: string; r: number; from: number; order: number }> = {
-  item: { colour: "#9399b2", r: 2.5, from: 3, order: 0 },
-  vehicle: { colour: "#9399b2", r: 3.5, from: 1.5, order: 1 },
-  creature: { colour: "#cdd6f4", r: 3.5, from: 1.5, order: 2 },
-  monster: { colour: "#f38ba8", r: 4.5, from: 1.5, order: 3 },
-  player: { colour: "#cba6f7", r: 6, from: 0, order: 4 },
+  item: { colour: "#a89f96", r: 2.5, from: 3, order: 0 },
+  vehicle: { colour: "#a89f96", r: 3.5, from: 1.5, order: 1 },
+  creature: { colour: "#f2eddf", r: 3.5, from: 1.5, order: 2 },
+  monster: { colour: "#eb7254", r: 4.5, from: 1.5, order: 3 },
+  player: { colour: "#ffdf80", r: 6, from: 0, order: 4 },
 };
 
 /** Containers appear from this many pixels per block: up close they are furniture, from afar they are noise. */
@@ -93,11 +93,11 @@ const CHESTS_FROM = 2;
 
 /** Canvas text can't read CSS variables, so the map's lettering face is repeated here. What is
  * drawn on the terrain is the same in every theme: light marks with a dark edge. */
-const FACE = 'system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif';
-const INK = "#11111b";
-const PAPER = "#cdd6f4";
-const HALO = "rgba(17, 17, 27, 0.9)";
-const RED = "#f38ba8";
+const FACE = '"Inter Variable", ui-sans-serif, system-ui, sans-serif';
+const INK = "#19000b";
+const PAPER = "#f2eddf";
+const HALO = "rgba(25, 0, 11, 0.9)";
+const RED = "#eb7254";
 
 export class Overlay {
   private ctx: CanvasRenderingContext2D;
@@ -151,7 +151,7 @@ export class Overlay {
       ctx.moveTo(0, Math.round(py) + 0.5);
       ctx.lineTo(s.size.w, Math.round(py) + 0.5);
     }
-    ctx.strokeStyle = "rgba(17, 17, 27, 0.38)";
+    ctx.strokeStyle = "rgba(25, 0, 11, 0.38)";
     ctx.lineWidth = 1;
     ctx.stroke();
   }
@@ -167,14 +167,14 @@ export class Overlay {
       const share = c.total ? c.known / c.total : 0;
       const done = c.found || share >= 0.999 || c.candidate_known === true;
       ctx.lineWidth = 1;
-      ctx.strokeStyle = "rgba(17, 17, 27, 0.6)";
+      ctx.strokeStyle = "rgba(25, 0, 11, 0.6)";
       ctx.setLineDash([6, 5]);
       ctx.strokeRect(Math.round(px) + 0.5, Math.round(py) + 0.5, cell, cell);
       ctx.setLineDash([]);
       // the part of the cell a structure can start in
-      ctx.fillStyle = c.found ? "rgba(166, 227, 161, 0.18)" : done ? "rgba(17, 17, 27, 0.14)" : "rgba(243, 139, 168, 0.12)";
+      ctx.fillStyle = c.found ? "rgba(71, 173, 178, 0.18)" : done ? "rgba(25, 0, 11, 0.14)" : "rgba(235, 114, 84, 0.12)";
       ctx.fillRect(px, py, area, area);
-      ctx.strokeStyle = c.found ? "rgba(166, 227, 161, 0.95)" : done ? "rgba(17, 17, 27, 0.55)" : "rgba(243, 139, 168, 0.9)";
+      ctx.strokeStyle = c.found ? "rgba(71, 173, 178, 0.95)" : done ? "rgba(25, 0, 11, 0.55)" : "rgba(235, 114, 84, 0.9)";
       ctx.strokeRect(Math.round(px) + 0.5, Math.round(py) + 0.5, area, area);
       if (c.candidate) {
         const [qx, qy] = toScreen(s.camera, s.size, c.candidate[0] * 16 + 8, c.candidate[1] * 16 + 8);
@@ -184,7 +184,7 @@ export class Overlay {
         ctx.moveTo(qx, qy - 6);
         ctx.lineTo(qx, qy + 6);
         ctx.lineWidth = 2;
-        ctx.strokeStyle = c.candidate_known ? "rgba(17, 17, 27, 0.75)" : RED;
+        ctx.strokeStyle = c.candidate_known ? "rgba(25, 0, 11, 0.75)" : RED;
         ctx.stroke();
         this.hits.push({ x: qx, y: qy, r: 10, hit: { type: "cell", item: c } });
       }
@@ -234,7 +234,7 @@ export class Overlay {
     ctx.fillStyle = INK;
     ctx.fill();
     ctx.lineWidth = chosen ? 2.5 : 1.5;
-    ctx.strokeStyle = chosen ? PAPER : "#585b70";
+    ctx.strokeStyle = chosen ? PAPER : "#6b5560";
     ctx.stroke();
     ctx.save();
     ctx.translate(px - 8, py - 8);
@@ -305,7 +305,7 @@ export class Overlay {
       const [w, h] = count === undefined ? [10, 8] : [13, 10.5];
       ctx.beginPath();
       ctx.roundRect(px - w / 2, py - h / 2, w, h, 1.5);
-      ctx.fillStyle = count === undefined ? "#fab387" : "#f9e2af";
+      ctx.fillStyle = count === undefined ? "#c9a36a" : "#ffdf80";
       ctx.fill();
       ctx.lineWidth = 1.25;
       ctx.lineJoin = "round";
@@ -352,7 +352,7 @@ export class Overlay {
     ctx.lineTo(0, 4);
     ctx.lineTo(-7.5, 8);
     ctx.closePath();
-    ctx.fillStyle = p.live ? "#89b4fa" : "#7f849c";
+    ctx.fillStyle = p.live ? "#47adb2" : "#8d8087";
     ctx.fill();
     ctx.lineWidth = 2;
     ctx.lineJoin = "round";
@@ -365,7 +365,7 @@ export class Overlay {
     ctx.lineJoin = "round";
     ctx.strokeStyle = HALO;
     ctx.strokeText(p.name, px + 14, py);
-    ctx.fillStyle = p.live ? PAPER : "#a6adc8";
+    ctx.fillStyle = p.live ? PAPER : "#b8afa6";
     ctx.fillText(p.name, px + 14, py);
     this.hits.push({ x: px, y: py, r: 13, hit: { type: "subject", item: p } });
   }
@@ -396,7 +396,7 @@ export class Overlay {
       ctx.lineJoin = "round";
       if (hollow) {
         ctx.lineWidth = 3.5;
-        ctx.strokeStyle = "rgba(17, 17, 27, 0.7)";
+        ctx.strokeStyle = "rgba(25, 0, 11, 0.7)";
         ctx.stroke();
         ctx.lineWidth = 1.5;
         ctx.strokeStyle = colour;

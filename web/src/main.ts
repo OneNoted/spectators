@@ -14,7 +14,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLEl
   return node;
 };
 const fmt = (n: number): string => Math.round(n).toLocaleString("en-US");
-const BANNERS = ["#f38ba8", "#fab387", "#f9e2af", "#a6e3a1", "#89b4fa", "#cba6f7", "#cdd6f4", "#11111b"];
+const BANNERS = ["#eb7254", "#ffdf80", "#47adb2", "#f2eddf", "#ffffff", "#19000b", "#7fb069", "#a070c8"];
 /** A choice the viewer made, kept in this browser. Storage may be off (a private window, an embed). */
 const recall = (key: string): string | null => {
   try {
@@ -33,12 +33,12 @@ const remember = (key: string, value: string): void => {
 
 // ---------------------------------------------------------------- theme
 
-/** Mocha, Latte, or whichever the system asks for. Set before anything is drawn. */
-type Theme = "mocha" | "latte" | "system";
+/** Dark, light, or whichever the system asks for. Set before anything is drawn. */
+type Theme = "dark" | "light" | "system";
 const light = matchMedia("(prefers-color-scheme: light)");
-let theme: Theme = (["mocha", "latte", "system"] as const).find((t) => t === recall("spectators.theme")) ?? "system";
+let theme: Theme = (["dark", "light", "system"] as const).find((t) => t === recall("spectators.theme")) ?? "system";
 function applyTheme(): void {
-  document.documentElement.dataset.theme = theme === "system" ? (light.matches ? "latte" : "mocha") : theme;
+  document.documentElement.dataset.theme = theme === "system" ? (light.matches ? "light" : "dark") : theme;
 }
 applyTheme();
 light.addEventListener("change", applyTheme);

@@ -496,6 +496,7 @@ pub(super) fn router(
         .route("/", get(asset))
         .route("/map.js", get(asset))
         .route("/map.css", get(asset))
+        .route("/inter.woff2", get(asset))
         .route("/api/info", get(info))
         .route("/api/events", get(events))
         .route("/api/blocks", get(|State(a): State<App>| async move { Json(a.map.blocks.clone()) }))
