@@ -11,6 +11,9 @@
 //
 // spectators can also install it for you through a control panel; see `[feed.inject]` in the config.
 //
+// To have the lobby say what the bot is up to, pass `activity`: a function that is called with the
+// current bot about once a second and returns a short line ("mining diamonds"), or nothing.
+//
 // Wire format (both directions): [u32 BE length of the rest][u8 type][payload]; see README.md.
 'use strict'
 const net = require('net')
@@ -40,7 +43,10 @@ const MAX_BACKLOG = 96 * 1024 * 1024
 const HISTORY_SLICE = 256 * 1024 // bytes of history written per step; the next step waits for the socket to drain
 
 /** Attach to the raw packet recorder. Returns { attach, close, port } for reconnects and reloads. */
-module.exports = function start(initialBot, { port = Number(process.env.BOT_SPECTATOR_PORT ?? 25567), log = console.log, test = false } = {}) {
+module.exports = function start(
+  initialBot,
+  { port = Number(process.env.BOT_SPECTATOR_PORT ?? 25567), log = console.log, test = false, activity = null } = {}
+) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new RangeError('Tap port must be an integer from 1 to 65535')
   const key = test ? '__specTapTest' : '__specTap'
   try {
@@ -489,7 +495,8 @@ module.exports = function start(initialBot, { port = Number(process.env.BOT_SPEC
         diamonds: inv.filter((i) => i.name === 'diamond').reduce((s, i) => s + i.count, 0),
         ping: b.player?.ping ?? null,
         players: Object.keys(b.players || {}).length,
-        dig: !!b.targetDigBlock
+        dig: !!b.targetDigBlock,
+        doing: doing(b)
       })
     }
     const statusTimer = setInterval(() => {
@@ -614,6 +621,18 @@ module.exports = function start(initialBot, { port = Number(process.env.BOT_SPEC
       L(`streamed ${hist.length} recorded packets to the proxy`)
     }
     setImmediate(step)
+  }
+
+  // What the bot is up to, in its owner's words: one short line for the lobby, or nothing.
+  function doing(b) {
+    if (typeof activity !== 'function') return undefined
+    try {
+      const line = activity(b)
+      // cut by characters: half of a surrogate pair would make the whole frame unreadable
+      return typeof line === 'string' && line.trim() ? Array.from(line.trim()).slice(0, 80).join('') : undefined
+    } catch {
+      return undefined
+    }
   }
 
   function onRequest(type, body) {

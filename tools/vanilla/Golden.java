@@ -105,6 +105,7 @@ public class Golden {
     emit("disconnect_play", () -> new ClientboundDisconnectPacket(Component.literal("bye")), play);
     emit("set_time_empty", () -> new ClientboundSetTimePacket(1000L, Map.of()), play);
     emit("start_configuration", () -> ClientboundStartConfigurationPacket.INSTANCE, play);
+    emit("block_update", () -> new ClientboundBlockUpdatePacket(new BlockPos(-30, -40, 100), Blocks.NETHER_PORTAL.defaultBlockState()), play);
     emit("block_destruction", () -> new ClientboundBlockDestructionPacket(1234, new BlockPos(-30, -40, 100), 5), play);
     emit("sound_levelup", () -> new ClientboundSoundPacket(BuiltInRegistries.SOUND_EVENT.wrapAsHolder(SoundEvents.PLAYER_LEVELUP), SoundSource.MASTER, 1.5, 64.25, -3.75, 1f, 1f, 0L), play);
     emit("sound_chime", () -> new ClientboundSoundPacket(SoundEvents.NOTE_BLOCK_CHIME, SoundSource.MASTER, 1.5, 64.25, -3.75, 1f, 1f, 0L), play);

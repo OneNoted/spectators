@@ -59,6 +59,9 @@ impl Players {
     pub fn is_empty(&self) -> bool {
         self.list.is_empty()
     }
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
 }
 
 /// A zero sender denotes a space-wide event visible to everyone.

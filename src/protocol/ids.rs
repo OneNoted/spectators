@@ -186,10 +186,13 @@ pub mod block {
     pub const GRASS_BLOCK: u32 = 9;
     pub const DIRT: u32 = 10;
     pub const OBSIDIAN: u32 = 4925;
+    /// `nether_portal[axis=x]`: the portal sheet runs along x.
+    pub const NETHER_PORTAL_X: u32 = 8687;
     /// `nether_portal[axis=z]`: the portal sheet runs along z.
     pub const NETHER_PORTAL_Z: u32 = 8688;
     pub const SLIME_BLOCK: u32 = 14379;
     pub const SEA_LANTERN: u32 = 14739;
+    pub const SMOOTH_QUARTZ: u32 = 15329;
     pub const END_ROD: u32 = 16615;
     pub const PURPUR_BLOCK: u32 = 16687;
     pub const PURPUR_PILLAR: u32 = 16695;

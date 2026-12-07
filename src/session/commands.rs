@@ -6,7 +6,7 @@ use crate::protocol::packets::{self as pk, Command};
 use crate::protocol::{Pkt, Text};
 use anyhow::Result;
 
-const SIDEBAR: &str = "spectators";
+pub(super) const SIDEBAR: &str = "spectators";
 
 use std::{future::Future, pin::Pin};
 
@@ -64,7 +64,7 @@ const COMMANDS: &[Entry] = &[
     command!(["inv", "inventory"], InWorld, None, "What they're carrying (/inv).", Some(("bundle", "Inventory")), |s, _| s
         .open_inventory()
         .await),
-    command!(["status", "sidebar"], InWorld, None, "Show or hide the status sidebar (/status).", Some(("map", "Sidebar")), |s, _| s
+    command!(["status", "sidebar"], Everyone, None, "Show or hide the sidebar (/status).", Some(("map", "Sidebar")), |s, _| s
         .toggle_sidebar()
         .await),
     command!(["menu", "help"], Everyone, None, "Show available commands.", None, |s, _| s.show_menu().await),
@@ -135,6 +135,15 @@ fn button(icon: &str, label: &str, command: &str, hover: &str) -> Text {
 /// A clickable way back to the subject.
 pub fn back_button(name: &str) -> Text {
     button("ender_pearl", &format!("Back to {name}"), "/world", "or hop through the portal")
+}
+
+/// A feed came online while you were in the hub.
+pub fn live_note(name: &str) -> Text {
+    Text::empty()
+        .then(Text::new("● ").color("green"))
+        .then(Text::new(name.to_string()).color("white"))
+        .then(Text::new(" is live   ").color("gray"))
+        .then(button("ender_pearl", "Watch", &format!("/watch {name}"), "or walk through its portal"))
 }
 
 /// The controls, on one line.
@@ -271,7 +280,8 @@ impl Session {
     }
 
     pub(super) fn picker(&self) -> Text {
-        let mut line = Text::new("Choose a feed").color("white");
+        let title = if self.in_hub() { "Walk through a portal, or choose a feed" } else { "Choose a feed" };
+        let mut line = Text::new(title).color("white");
         for feed in &self.hub.feeds {
             let name = feed.label();
             let entry = if feed.world_ready() {
@@ -298,6 +308,7 @@ impl Session {
             return Ok(());
         }
         self.warp().await?; // leave the old feed's watcher space before changing the selection
+        self.came_from = None;
         self.feed = feed;
         self.lingering = false;
         Ok(())
@@ -339,7 +350,7 @@ impl Session {
     async fn toggle_sidebar(&mut self) -> Result<()> {
         self.sidebar = !self.sidebar;
         if self.sidebar {
-            let p = self.sidebar_packets(true);
+            let p = if self.in_hub() { self.hub_sidebar() } else { self.sidebar_packets(true) };
             self.send_all(&p).await
         } else {
             self.send_all(&[pk::display_sidebar(""), pk::objective(SIDEBAR, 1, &Text::empty())]).await

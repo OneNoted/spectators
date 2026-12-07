@@ -219,6 +219,7 @@ pub fn remove_entities(ids: &[i32]) -> Pkt {
 fixed_packet!(set_camera(id: i32) = play::SET_CAMERA; put_varint(id));
 fixed_packet!(animate(id: i32, action: u8) = play::ANIMATE; put_varint(id), put_u8(action));
 fixed_packet!(hurt_animation(id: i32, yaw: f32) = play::HURT_ANIMATION; put_varint(id), put_f32(yaw));
+fixed_packet!(block_update(x: i32, y: i32, z: i32, state: u32) = play::BLOCK_UPDATE; put_i64(block_pos(x, y, z)), put_varint(state as i32));
 fixed_packet!(block_destruction(breaker: i32, x: i32, y: i32, z: i32, stage: u8) = play::BLOCK_DESTRUCTION; put_varint(breaker), put_i64(block_pos(x, y, z)), put_u8(stage));
 
 /// One entity-data value.
@@ -608,6 +609,7 @@ mod golden {
         assert_eq!(h(&chunk_cache_center(-3, 5)), "60fdffffff0f05");
         assert_eq!(h(&start_configuration()), "78");
         assert_eq!(h(&block_destruction(1234, -30, -40, 100, 5)), "05d209fffff88000064fd805");
+        assert_eq!(h(&block_update(-30, -40, 100, block::NETHER_PORTAL_X)), "08fffff88000064fd8ef43");
         assert_eq!(h(&hurt_animation(1234, 90.0)), "2bd20942b40000");
         assert_eq!(
             h(&sound(sound::LEVELUP, 1.5, 64.25, -3.75, 1.0, 1.0)),

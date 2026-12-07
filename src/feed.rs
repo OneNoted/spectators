@@ -143,7 +143,35 @@ fn parse_status(v: &serde_json::Value) -> Status {
         held: v["held"].as_str().map(str::to_string),
         held_id: v["heldId"].as_str().map(str::to_string),
         ping: v["ping"].as_i64(),
+        doing: v["doing"].as_str().and_then(short_line),
     }
+}
+
+/// A line of someone else's text, made safe to show: one line, no control or formatting
+/// characters, and short enough for a label.
+fn short_line(s: &str) -> Option<String> {
+    const MAX: usize = 48;
+    let words: Vec<&str> = s.split(|c: char| c.is_whitespace() || c.is_control() || c == '§').filter(|w| !w.is_empty()).collect();
+    let line = words.join(" ");
+    match line.chars().count() {
+        0 => None,
+        n if n > MAX => Some(format!("{}…", line.chars().take(MAX - 1).collect::<String>().trim_end())),
+        _ => Some(line),
+    }
+}
+
+#[test]
+fn a_tap_can_say_what_its_subject_is_doing() {
+    let status = |json: &str| parse_status(&serde_json::from_str(json).unwrap());
+    assert_eq!(status(r#"{"health": 20}"#).doing, None, "older taps say nothing");
+    assert_eq!(status(r#"{"doing": "mining diamonds"}"#).doing.as_deref(), Some("mining diamonds"));
+    assert_eq!(status(r#"{"doing": "  "}"#).doing, None);
+    assert_eq!(status(r#"{"doing": 7}"#).doing, None);
+    // it ends up in a label next to other people's text: one plain line, and not a long one
+    assert_eq!(status(r#"{"doing": "a\nb\u0007 §4c\t d"}"#).doing.as_deref(), Some("a b 4c d"));
+    let long = status(&format!(r#"{{"doing": "{}"}}"#, "word ".repeat(40))).doing.unwrap();
+    assert_eq!(long.chars().count(), 48);
+    assert!(long.starts_with("word word") && long.ends_with("wo…"));
 }
 
 /// Ask a mineflayer bot's control panel to (re)load the tap. Harmless if it isn't ready yet.

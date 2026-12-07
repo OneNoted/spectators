@@ -2,16 +2,19 @@
 //! the configuration and play states, where one packet in the wrong state disconnects a real client.
 
 use super::handle;
-use crate::config::{Config, NamedFeed};
-use crate::hub::{Hub, Notice};
+use crate::config::{AccessConfig, Config, NamedFeed};
+use crate::hub::{Feed, Hub, Notice};
+use crate::lobby::{self, layout};
 use crate::net::{FrameReader, FrameWriter};
-use crate::protocol::codec::{packet, split_id, WireWrite};
-use crate::protocol::ids::{config as C, login as L, play as P, serverbound as S, PROTOCOL};
+use crate::protocol::codec::{packet, split_id, Reader, WireWrite};
+use crate::protocol::ids::{block, config as C, login as L, play as P, serverbound as S, PROTOCOL};
 use crate::protocol::packets as pk;
 use crate::protocol::Text;
+use crate::world::{Pose, Status};
 use anyhow::{ensure, Context, Result};
 use bytes::{BufMut, Bytes, BytesMut};
 use serde_json::json;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
@@ -21,39 +24,45 @@ const OVERWORLD: &str = "minecraft:overworld";
 struct Stage {
     _data: tempfile::TempDir,
     hub: Arc<Hub>,
+    sessions: AtomicU64,
 }
 
 impl Stage {
     /// A cam whose feeds are all live. No names: the single unnamed `[feed]`.
     fn new(feeds: &[&str]) -> Result<Self> {
+        Self::with(feeds, AccessConfig::default())
+    }
+    fn with(feeds: &[&str], access: AccessConfig) -> Result<Self> {
         let data = tempfile::tempdir()?;
         let feeds = feeds.iter().map(|name| NamedFeed { name: name.to_string(), world: None, addr: String::new(), inject: None }).collect();
-        let cfg = Config { data_dir: data.path().into(), online_mode: false, feeds, ..Default::default() };
+        let cfg = Config { data_dir: data.path().into(), online_mode: false, feeds, access, ..Default::default() };
         let hub = Arc::new(Hub::new(&cfg, None, None));
-        for feed in &hub.feeds {
-            feed.on_hello(
-                &json!({"username": feed.name.as_deref().unwrap_or("bot"), "uuid": "00000000-0000-0000-0000-0000000000aa", "entityId": 7}),
-            );
-            let mut registry = packet(C::REGISTRY_DATA);
-            registry.put_string("minecraft:dimension_type");
-            registry.put_varint(1);
-            registry.put_string(OVERWORLD);
-            registry.put_bool(false); // no data: the client's built-in overworld
-            feed.on_config(registry.freeze());
-            let mut login = packet(P::LOGIN);
-            login.put_i32(7);
-            login.put_bool(false);
-            login.put_varint(1);
-            login.put_string(OVERWORLD);
-            (0..3).for_each(|_| login.put_varint(8));
-            login.put_slice(&[0, 1, 0]);
-            login.put_varint(0);
-            login.put_string(OVERWORLD);
-            login.put_i64(0xaa);
-            feed.on_play(login.freeze());
-            feed.on_history_done();
-        }
-        Ok(Stage { _data: data, hub })
+        hub.feeds.iter().for_each(|feed| Self::go_live(feed));
+        Ok(Stage { _data: data, hub, sessions: AtomicU64::new(1) })
+    }
+    /// The feed's subject joins its server, and the tap has caught up.
+    fn go_live(feed: &Feed) {
+        feed.on_hello(
+            &json!({"username": feed.name.as_deref().unwrap_or("bot"), "uuid": "00000000-0000-0000-0000-0000000000aa", "entityId": 7}),
+        );
+        let mut registry = packet(C::REGISTRY_DATA);
+        registry.put_string("minecraft:dimension_type");
+        registry.put_varint(1);
+        registry.put_string(OVERWORLD);
+        registry.put_bool(false); // no data: the client's built-in overworld
+        feed.on_config(registry.freeze());
+        let mut login = packet(P::LOGIN);
+        login.put_i32(7);
+        login.put_bool(false);
+        login.put_varint(1);
+        login.put_string(OVERWORLD);
+        (0..3).for_each(|_| login.put_varint(8));
+        login.put_slice(&[0, 1, 0]);
+        login.put_varint(0);
+        login.put_string(OVERWORLD);
+        login.put_i64(0xaa);
+        feed.on_play(login.freeze());
+        feed.on_history_done();
     }
 
     /// Log a client in, up to where the session starts configuring it.
@@ -62,10 +71,12 @@ impl Stage {
         let stream = TcpStream::connect(listener.local_addr()?).await?;
         let (served, _) = listener.accept().await?;
         let permit = Arc::new(tokio::sync::Semaphore::new(1)).try_acquire_owned()?;
-        tokio::spawn(handle(self.hub.clone(), served, 1, permit));
+        tokio::spawn(handle(self.hub.clone(), served, self.sessions.fetch_add(1, Ordering::Relaxed), permit));
 
         let (read, write) = stream.into_split();
-        let mut c = Client { rd: FrameReader::new(read), wr: FrameWriter::new(write) };
+        let capture =
+            std::env::var_os("SPECTATORS_CAPTURE").map(|path| std::fs::File::options().create(true).append(true).open(path)).transpose()?;
+        let mut c = Client { rd: FrameReader::new(read), wr: FrameWriter::new(write), state: "login", capture };
         let mut handshake = packet(0);
         handshake.put_varint(PROTOCOL);
         handshake.put_string("localhost");
@@ -98,6 +109,11 @@ impl Stage {
 struct Client {
     rd: FrameReader,
     wr: FrameWriter,
+    /// The protocol state the next packet is read in.
+    state: &'static str,
+    /// `SPECTATORS_CAPTURE=<file>`: everything the session sends, as `<state> <packet id> <hex>`
+    /// lines, for `tools/vanilla/Decode.java` to read back with the game's own codecs.
+    capture: Option<std::fs::File>,
 }
 
 impl Client {
@@ -113,6 +129,16 @@ impl Client {
     async fn next(&mut self) -> Result<(i32, Bytes)> {
         let raw = tokio::time::timeout(Duration::from_secs(20), self.rd.read()).await.context("the session went quiet")??;
         let (id, body) = split_id(&raw).context("an empty packet")?;
+        if let Some(file) = &mut self.capture {
+            use std::io::Write;
+            let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+            writeln!(file, "{} {id} {hex}", self.state)?;
+        }
+        self.state = match (self.state, id) {
+            ("login", L::FINISHED) | ("play", P::START_CONFIGURATION) => "config",
+            ("config", C::FINISH_CONFIGURATION) => "play",
+            (state, _) => state,
+        };
         Ok((id, raw.slice_ref(body)))
     }
     /// Read up to the next packet with this id: the ids that came before it, and its body.
@@ -126,6 +152,51 @@ impl Client {
             before.push(next);
         }
     }
+    /// Read up to and including the next packet with this id, keeping them all.
+    async fn through(&mut self, id: i32) -> Result<Vec<(i32, Bytes)>> {
+        let mut seen = Vec::new();
+        loop {
+            seen.push(self.next().await?);
+            if seen.last().is_some_and(|(next, _)| *next == id) {
+                return Ok(seen);
+            }
+        }
+    }
+    /// Read up to the next packet with this id that mentions `word`: the ids that came before it.
+    async fn until_mention(&mut self, id: i32, word: &str) -> Result<Vec<i32>> {
+        let mut before = Vec::new();
+        loop {
+            let (next, body) = self.next().await?;
+            if next == id && mentions(&body, word) {
+                return Ok(before);
+            }
+            before.push(next);
+        }
+    }
+    /// Arrive in the hub: finish configuring, and read the scene up to its greeting in chat.
+    async fn arrive(&mut self) -> Result<Vec<(i32, Bytes)>> {
+        self.until(C::FINISH_CONFIGURATION).await?;
+        self.finish().await?;
+        self.through(P::SYSTEM_CHAT).await
+    }
+    /// Follow a reconfiguration through to the next world's `login`.
+    async fn switch(&mut self) -> Result<Vec<i32>> {
+        let (before, _) = self.until(P::START_CONFIGURATION).await?;
+        self.acknowledge().await?;
+        self.until(C::FINISH_CONFIGURATION).await?;
+        self.finish().await?;
+        ensure!(self.next().await?.0 == P::LOGIN);
+        Ok(before)
+    }
+    /// Report standing somewhere, as a client does when its player moves.
+    async fn walk(&mut self, to: Pose) -> Result<()> {
+        let mut p = packet(S::play::MOVE_PLAYER_POS);
+        p.put_f64(to.x);
+        p.put_f64(to.y);
+        p.put_f64(to.z);
+        p.put_u8(1);
+        self.send(p).await
+    }
     /// Answer `finish_configuration`, as a client does once it has applied the registries.
     async fn finish(&mut self) -> Result<()> {
         self.send(packet(S::config::FINISH_CONFIGURATION)).await
@@ -138,6 +209,19 @@ impl Client {
 
 fn mentions(body: &[u8], word: &str) -> bool {
     body.windows(word.len()).any(|w| w == word.as_bytes())
+}
+/// The packets with this id that mention `word`.
+fn mentioning<'a>(packets: &'a [(i32, Bytes)], id: i32, word: &str) -> Vec<&'a Bytes> {
+    packets.iter().filter(|(i, body)| *i == id && mentions(body, word)).map(|(_, body)| body).collect()
+}
+/// The block states a run of packets sets, in order.
+fn blocks_set(packets: &[(i32, Bytes)]) -> Vec<u32> {
+    packets
+        .iter()
+        .filter(|(id, _)| *id == P::BLOCK_UPDATE)
+        .filter_map(|(_, body)| Reader::new(&body[8..]).varint().ok())
+        .map(|s| s as u32)
+        .collect()
 }
 
 #[tokio::test]
@@ -201,6 +285,176 @@ async fn viewers_pick_a_feed_in_the_lobby_and_return_there_when_it_drops() -> Re
     let (_, picker) = c.until(P::SYSTEM_CHAT).await?;
     assert!(mentions(&picker, "/watch bot-a") && !mentions(&picker, "/watch bot-b"), "only the feed that is still live can be chosen");
     assert!(stage.hub.feeds.iter().all(|f| f.watchers.state().is_empty()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_gate_takes_a_viewer_to_its_feed_and_sets_them_down_in_front_of_it() -> Result<()> {
+    let stage = Stage::new(&["bot-a", "bot-b"])?;
+    let mut c = stage.join("viewer").await?;
+    c.arrive().await?;
+    let gate = layout::gates(2)[1];
+
+    // Walking around the plaza, and up to a gate, goes nowhere.
+    c.walk(lobby::SPAWN).await?;
+    c.walk(gate.front(1.0)).await?;
+    c.command("menu").await?;
+    assert!(!c.until(P::SYSTEM_CHAT).await?.0.contains(&P::START_CONFIGURATION));
+
+    // Into the second gate: the second feed.
+    c.walk(gate.front(0.0)).await?;
+    c.switch().await?;
+    let (_, welcome) = c.until(P::SYSTEM_CHAT).await?;
+    assert!(mentions(&welcome, "bot-b") && !mentions(&welcome, "bot-a"));
+    c.command("menu").await?; // answered once the viewer has fully entered
+    c.until(P::SYSTEM_CHAT).await?;
+    assert_eq!(stage.hub.connected(), ["viewer (watching bot-b)"]);
+
+    // Back in the hub they step out of the gate they went in by, facing the plaza.
+    c.command("lobby").await?;
+    c.switch().await?;
+    let (_, position) = c.until(P::PLAYER_POSITION).await?;
+    let mut r = Reader::new(&position);
+    r.varint()?;
+    let out = gate.front(2.5);
+    assert_eq!((r.f64()?, r.f64()?, r.f64()?), (out.x, out.y, out.z));
+    assert_eq!(stage.hub.connected(), ["viewer (in the lobby)"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_dark_gate_is_a_doorway_until_its_feed_comes_back() -> Result<()> {
+    let stage = Stage::new(&["bot-a", "bot-b"])?;
+    stage.hub.feeds[0].on_feed_lost("the tap closed");
+    let mut c = stage.join("viewer").await?;
+    let scene = c.arrive().await?;
+    // The scene says which gate is which, and which of them is lit.
+    assert_eq!(mentioning(&scene, P::SET_ENTITY_DATA, "bot-a").len(), 1);
+    assert!(mentions(mentioning(&scene, P::SET_ENTITY_DATA, "bot-a")[0], "offline"));
+    assert!(mentions(mentioning(&scene, P::SET_ENTITY_DATA, "bot-b")[0], "live"));
+    assert_eq!(mentioning(&scene, P::SET_SCORE, "offline").len(), 1, "the board lists the dark feed");
+
+    // Standing in the dark gate: a word about why, and nothing else.
+    let gate = layout::gates(2)[0];
+    c.walk(gate.front(0.0)).await?;
+    let before = c.until_mention(P::SET_ACTION_BAR_TEXT, "bot-a is offline").await?;
+    assert!(!before.contains(&P::START_CONFIGURATION) && !before.contains(&P::PLAYER_POSITION));
+    c.command("menu").await?;
+    assert!(!c.until(P::SYSTEM_CHAT).await?.0.contains(&P::START_CONFIGURATION));
+
+    // The feed comes back while they stand there: the gate lights up around them, and takes them.
+    Stage::go_live(&stage.hub.feeds[0]);
+    let lit = c.through(P::START_CONFIGURATION).await?;
+    assert_eq!(blocks_set(&lit), [block::NETHER_PORTAL_X; 6]);
+    assert_eq!(mentioning(&lit, P::SET_ENTITY_DATA, "live").len(), 1);
+    c.acknowledge().await?;
+    c.until(C::FINISH_CONFIGURATION).await?;
+    c.finish().await?;
+    assert_eq!(c.next().await?.0, P::LOGIN);
+    c.command("menu").await?;
+    c.until_mention(P::SYSTEM_CHAT, "/lobby").await?;
+    assert_eq!(stage.hub.connected(), ["viewer (watching bot-a)"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_hub_keeps_up_with_its_feeds() -> Result<()> {
+    let stage = Stage::new(&["bot-a", "bot-b"])?;
+    let doing = |what: &str| Status { health: 20.0, food: 20, doing: Some(what.to_string()), ..Default::default() };
+    stage.hub.feeds[0].on_status(doing("mining diamonds"));
+    let mut c = stage.join("viewer").await?;
+    let scene = c.arrive().await?;
+    assert!(mentions(mentioning(&scene, P::SET_ENTITY_DATA, "bot-a")[0], "mining diamonds"));
+    assert_eq!(mentioning(&scene, P::SET_SCORE, "live").len(), 2, "the board lists both feeds");
+
+    // What the subject is doing changes: its gate says so.
+    stage.hub.feeds[0].on_status(doing("smelting iron"));
+    c.until_mention(P::SET_ENTITY_DATA, "smelting iron").await?;
+
+    // Someone starts watching the other feed: its gate and the board count them.
+    let mut friend = stage.join("friend").await?;
+    friend.arrive().await?;
+    friend.command("watch bot-b").await?;
+    friend.switch().await?;
+    c.until_mention(P::SET_ENTITY_DATA, "1 watching").await?;
+    c.until_mention(P::SET_SCORE, "1 watching").await?;
+
+    // A feed drops: its gate goes dark, for someone who is only looking on.
+    stage.hub.feeds[0].on_feed_lost("the tap closed");
+    let dark = c.through(P::SET_SCORE).await?;
+    assert_eq!(blocks_set(&dark), [block::AIR; 6]);
+    assert_eq!(mentioning(&dark, P::SET_ENTITY_DATA, "offline").len(), 1);
+    assert!(mentions(&dark.last().expect("the board's line").1, "offline"));
+    assert_eq!(stage.hub.connected(), ["viewer (in the lobby)", "friend (watching bot-b)"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn someone_waiting_for_approval_is_turned_back_at_a_gate_and_told_little() -> Result<()> {
+    let stage = Stage::with(&["bot-a"], AccessConfig { require_approval: true, ..Default::default() })?;
+    stage.hub.access.approve("friend", 0, "test")?;
+    let feed = &stage.hub.feeds[0];
+    feed.on_status(Status { health: 20.0, food: 20, doing: Some("mining diamonds".into()), ..Default::default() });
+    let mut friend = stage.join("friend").await?;
+    friend.until(C::FINISH_CONFIGURATION).await?;
+    friend.finish().await?;
+    assert_eq!(friend.next().await?.0, P::LOGIN, "let straight in to the only feed");
+    friend.command("menu").await?;
+    friend.until_mention(P::SYSTEM_CHAT, "/lobby").await?;
+
+    // The stranger sees who is behind the gate and that they're online: not what they're doing,
+    // nor that anyone is watching.
+    let mut c = stage.join("stranger").await?;
+    let scene = c.arrive().await?;
+    assert_eq!(mentioning(&scene, P::SET_ENTITY_DATA, "bot-a").len(), 2, "the title and the gate");
+    assert!(mentioning(&scene, P::SET_ENTITY_DATA, "mining").is_empty() && mentioning(&scene, P::SET_ENTITY_DATA, "watching").is_empty());
+    assert!(mentioning(&scene, P::SET_SCORE, "watching").is_empty());
+    let told = lobby::plaques(&stage.hub, false);
+    assert!(told[0].live && told[0].doing.is_none() && told[0].watchers == 0);
+    let approved = lobby::plaques(&stage.hub, true);
+    assert_eq!((approved[0].doing.as_deref(), approved[0].watchers), (Some("mining diamonds"), 1));
+
+    // The lit gate sets them back down on the plaza.
+    let gate = layout::gates(1)[0];
+    c.walk(gate.front(0.0)).await?;
+    let (before, position) = c.until(P::PLAYER_POSITION).await?;
+    assert!(!before.contains(&P::START_CONFIGURATION));
+    let mut r = Reader::new(&position);
+    r.varint()?;
+    let out = gate.front(2.5);
+    assert_eq!((r.f64()?, r.f64()?, r.f64()?), (out.x, out.y, out.z));
+    c.until_mention(P::SET_ACTION_BAR_TEXT, "let you in").await?;
+    c.command("menu").await?;
+    assert!(!c.until(P::SYSTEM_CHAT).await?.0.contains(&P::START_CONFIGURATION));
+    assert_eq!(stage.hub.connected(), ["friend (watching bot-a)", "stranger (waiting for approval)"]);
+
+    // A dark gate is a doorway for them as for anyone. When it lights up around them, out they go.
+    feed.on_feed_lost("the tap closed");
+    c.until(P::BLOCK_UPDATE).await?;
+    c.walk(gate.front(0.0)).await?;
+    let before = c.until_mention(P::SET_ACTION_BAR_TEXT, "bot-a is offline").await?;
+    assert!(!before.contains(&P::PLAYER_POSITION));
+    Stage::go_live(feed);
+    let (before, _) = c.until(P::PLAYER_POSITION).await?;
+    assert!(!before.contains(&P::START_CONFIGURATION));
+    c.until_mention(P::SET_ACTION_BAR_TEXT, "let you in").await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_gate_that_flickers_still_takes_whoever_stepped_into_it() -> Result<()> {
+    let stage = Stage::new(&["bot-a", "bot-b"])?;
+    let mut c = stage.join("viewer").await?;
+    c.arrive().await?;
+    // The feed drops, someone steps into its gate, and it is back before the hub has looked
+    // again: the gate never went dark on their client, and it still has to take them.
+    let (feed, gate) = (&stage.hub.feeds[0], layout::gates(2)[0]);
+    feed.on_feed_lost("the tap closed");
+    c.walk(gate.front(0.0)).await?;
+    c.until_mention(P::SET_ACTION_BAR_TEXT, "bot-a is offline").await?;
+    Stage::go_live(feed);
+    c.switch().await?;
+    assert_eq!(stage.hub.connected(), ["viewer (watching bot-a)"]);
     Ok(())
 }
 
