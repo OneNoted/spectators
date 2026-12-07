@@ -50,6 +50,11 @@ pub(super) struct View {
     /// relights a changed block itself, but only into chunks it already has.
     held: HashMap<(i32, i32), Vec<Pkt>>,
     last_frame: Option<Instant>,
+    /// Loaded chunks that came from the archive, not from what the subject has loaded now, and
+    /// when the subject last saw them.
+    stored: HashMap<(i32, i32), u32>,
+    /// The archive may still have chunks around the viewer that haven't been sent.
+    stored_pending: bool,
 }
 
 pub(crate) struct Session {
@@ -291,6 +296,8 @@ impl Session {
             center: None,
             held: HashMap::new(),
             last_frame: None,
+            stored: HashMap::new(),
+            stored_pending: true,
         });
         self.place = Place::World;
         let welcome = self.world_welcome();
@@ -449,7 +456,8 @@ impl Session {
         }
     }
 
-    /// Load cached terrain around the viewer (nearest first) and unload what's out of range.
+    /// Load terrain around the viewer, nearest first, and unload what's out of range. What the subject
+    /// has loaded right now comes from memory; everywhere else it has ever been comes from the archive.
     async fn stream_terrain(&mut self) -> Result<()> {
         let radius = self.hub.settings.view_distance;
         let center = self.viewer_chunk();
@@ -457,33 +465,36 @@ impl Session {
         let mut out: Vec<Pkt> = Vec::new();
         if view.center != Some(center) {
             view.center = Some(center);
+            view.stored_pending = true;
             out.push(pk::chunk_cache_center(center.0, center.1));
-            let View { loaded, held, .. } = view;
+            let View { loaded, held, stored, .. } = view;
             loaded.retain(|&(x, z)| {
                 let near = (x - center.0).abs() <= radius + 1 && (z - center.1).abs() <= radius + 1;
                 if !near {
                     out.push(pk::forget_chunk(x, z));
                     held.remove(&(x, z));
+                    stored.remove(&(x, z));
                 }
                 near
             });
         }
-        let (frames, ready) = {
+        let (frames, ready, store) = {
             let mut world = self.hub.world.state();
             let World { terrain, dimension, .. } = &mut *world;
-            let frames = terrain.next_chunks(dimension, center, radius, &mut view.loaded, CHUNKS_PER_TICK);
+            let frames = terrain.live_near(dimension, center, radius, &mut view.loaded, CHUNKS_PER_TICK);
             let settled = frames.is_empty() && view.last_frame.is_none_or(|t| t.elapsed() >= SETTLE);
-            let ready: Vec<_> = if settled {
+            let ready: Vec<_> = if settled && !view.stored_pending {
                 let neighbours = |(x, z): (i32, i32)| (-1..=1).flat_map(move |dx| (-1..=1).map(move |dz| (x + dx, z + dz)));
-                view.held
-                    .keys()
-                    .copied()
-                    .filter(|&c| neighbours(c).all(|(x, z)| view.loaded.contains(&(x, z)) || !terrain.has(dimension, x, z)))
-                    .collect()
+                // the archive has nothing more to send here, so a neighbour that isn't live will never arrive
+                view.held.keys().copied().filter(|&c| neighbours(c).all(|(x, z)| view.loaded.contains(&(x, z)) || !terrain.is_live(dimension, x, z))).collect()
             } else {
                 Vec::new()
             };
-            (frames, ready)
+            let store = (view.stored_pending && frames.len() < CHUNKS_PER_TICK).then(|| terrain.store(dimension));
+            if let Some(None) = store {
+                view.stored_pending = false;
+            }
+            (frames, ready, store.flatten().map(|s| (s, dimension.clone())))
         };
         for p in &out {
             self.out.send(p).await?;
@@ -491,10 +502,39 @@ impl Session {
         if !frames.is_empty() {
             view.last_frame = Some(Instant::now());
         }
+        let budget = CHUNKS_PER_TICK - frames.len();
         for (pos, frame, patches) in frames {
+            view.stored.remove(&pos);
             self.out.send_framed(&frame).await?;
             if !patches.is_empty() {
                 view.held.insert(pos, patches);
+            }
+        }
+        if let Some((store, dimension)) = store {
+            // Disk reads happen here, off the runtime and outside the world lock: the feed never waits for them.
+            let skip = view.loaded.clone();
+            let stored = tokio::task::spawn_blocking(move || crate::terrain::stored_near(&store, center, radius, &skip, budget)).await?;
+            view.stored_pending = stored.len() >= budget;
+            // Live wins: skip whatever the subject loaded in the meantime (those arrive as live chunks).
+            let stored: Vec<_> = {
+                let mut world = self.hub.world.state();
+                let World { terrain, dimension: now, .. } = &mut *world;
+                if *now == dimension {
+                    stored.into_iter().filter(|c| !terrain.is_live(now, c.pos.0, c.pos.1)).collect()
+                } else {
+                    Vec::new()
+                }
+            };
+            if !stored.is_empty() {
+                view.last_frame = Some(Instant::now());
+            }
+            for chunk in stored {
+                view.loaded.insert(chunk.pos);
+                view.stored.insert(chunk.pos, chunk.seen);
+                self.out.send_framed(&chunk.frame).await?;
+                if !chunk.patches.is_empty() {
+                    view.held.insert(chunk.pos, chunk.patches);
+                }
             }
         }
         for pos in ready {
@@ -521,6 +561,7 @@ impl Session {
         };
         if let Some((frame, patches)) = chunk {
             view.loaded.insert((x, z));
+            view.stored.remove(&(x, z)); // live now
             view.held.remove(&(x, z)); // a fresh base from the server, lit by it
             self.out.send_framed(&frame).await?;
             self.send_all(&patches).await?;
@@ -556,10 +597,14 @@ impl Session {
                 }
             }
             Ok(WorldEvent::Respawned { dimension_changed }) => {
-                if let Some(v) = self.view.as_mut().filter(|_| dimension_changed) {
+                // the client starts a new level on every respawn: its terrain is gone either way
+                if let Some(v) = self.view.as_mut() {
                     v.loaded.clear();
                     v.held.clear();
+                    v.stored.clear();
                     v.center = None;
+                }
+                if let Some(v) = self.view.as_mut().filter(|_| dimension_changed) {
                     v.camera = Camera::Me;
                     // the client dropped every entity, the other watchers too
                     let others = self.hub.watchers.others(self.sid);
@@ -868,11 +913,20 @@ impl Session {
                     let subject = self.hub.world.state().pose;
                     let radius = f64::from(self.hub.settings.view_distance * 16);
                     let far = subject.is_some_and(|s| (self.pose.x - s.x).hypot(self.pose.z - s.z) > radius);
-                    far.then(|| {
-                        Text::empty()
-                            .then(Text::new(format!("far from {}", v.subject.username)).color("gray"))
-                            .then(Text::new("  ·  /here").color("dark_gray"))
-                    })
+                    // terrain from the archive is as old as the subject's last visit: say so
+                    match v.stored.get(&self.pose.chunk()) {
+                        Some(&seen) => Some(
+                            Text::empty()
+                                .then(Text::new("from the archive").color("gray"))
+                                .then(Text::new(format!("  ·  last seen {}", crate::terrain::age(seen))).color("dark_gray"))
+                                .then(Text::new("  ·  /here").color("dark_gray")),
+                        ),
+                        None => far.then(|| {
+                            Text::empty()
+                                .then(Text::new(format!("far from {}", v.subject.username)).color("gray"))
+                                .then(Text::new("  ·  /here").color("dark_gray"))
+                        }),
+                    }
                 }
             },
             _ => None,

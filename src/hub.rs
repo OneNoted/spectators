@@ -9,7 +9,8 @@ use crate::protocol::packets::{self as pk, waypoint};
 use crate::protocol::{codec::parse_uuid, Pkt, Text};
 use crate::session::Identity;
 use crate::space::{PlayerSpace, Players, Space};
-use crate::terrain::Terrain;
+use crate::terrain::{Ingest, Terrain};
+use spectators_archive::Archive;
 use crate::world::{health_bar, Live, Pose, Positions, Status, Subject, World, MARKER_COLOR};
 use anyhow::{bail, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -100,6 +101,7 @@ pub struct Hub {
     pub verifications: Arc<tokio::sync::Semaphore>,
     pub saved: Mutex<Option<Saved>>,
     data_dir: std::path::PathBuf,
+    archive: Option<Arc<Archive>>,
     pub offline_since: Mutex<Instant>,
     dig: Mutex<Option<Dig>>,
     relocate: AtomicBool,
@@ -107,8 +109,9 @@ pub struct Hub {
 }
 
 impl Hub {
-    pub fn new(cfg: &Config) -> Self {
-        let terrain = Terrain::new(&cfg.data_dir, &cfg.terrain);
+    /// `archive` keeps every chunk for good; `index` is the map's ear on what gets stored.
+    pub fn new(cfg: &Config, archive: Option<Arc<Archive>>, index: Option<std::sync::mpsc::Sender<Ingest>>) -> Self {
+        let terrain = Terrain::new(&cfg.data_dir, archive.clone(), index);
         Hub {
             settings: Settings {
                 view_distance: cfg.view_distance,
@@ -133,6 +136,7 @@ impl Hub {
             verifications: Arc::new(tokio::sync::Semaphore::new(4)),
             saved: Mutex::new(Saved::load(&cfg.data_dir)),
             data_dir: cfg.data_dir.clone(),
+            archive,
             offline_since: Mutex::new(Instant::now()),
             dig: Mutex::new(None),
             relocate: AtomicBool::new(false),
@@ -231,7 +235,6 @@ impl Hub {
         *self.dig.lock().unwrap() = None;
         let mut w = self.world.state();
         let was_ready = w.ready;
-        w.terrain.save();
         w.reset();
         drop(w);
         if was_ready {
@@ -406,7 +409,8 @@ impl Hub {
         }
     }
 
-    /// Housekeeping: the subject's block-breaking animation (10x a second), terrain saves (every minute).
+    /// Housekeeping: the subject's block-breaking animation (10x a second), and archiving the
+    /// updates of loaded chunks (every minute).
     pub async fn ticker(self: Arc<Self>) {
         let mut tick = tokio::time::interval(Duration::from_millis(100));
         let mut n = 0u64;
@@ -415,7 +419,7 @@ impl Hub {
             n += 1;
             self.tick_dig();
             if n.is_multiple_of(600) {
-                self.world.state().terrain.save();
+                self.world.state().terrain.checkpoint();
             }
         }
     }
@@ -433,11 +437,19 @@ impl Hub {
             let _ = self.world.events.send(WorldEvent::Packet(pk::block_destruction(w.subject_id(), x, y, z, stage as u8)));
         }
     }
-    pub fn cached_chunks(&self) -> usize {
-        self.world.state().terrain.len()
+    /// Chunks the subject has loaded right now.
+    pub fn live_chunks(&self) -> usize {
+        self.world.state().terrain.live()
     }
+    /// Shutting down: archive what's loaded and wait until everything queued is on disk.
     pub fn save_terrain(&self) {
-        self.world.state().terrain.save();
+        self.world.state().terrain.unload_all();
+        if let Some(Err(e)) = self.archive.as_ref().map(|a| a.flush()) {
+            tracing::warn!("flushing the archive: {e}");
+        }
+    }
+    pub fn archive(&self) -> Option<&Arc<Archive>> {
+        self.archive.as_ref()
     }
 
     // ------------------------------------------------------------ members & access

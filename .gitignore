@@ -33,3 +33,7 @@ deps/
 *.tgz
 
 mise.local.toml
+
+# ---- web map (web/)
+web/node_modules/
+web/dist/

@@ -1,6 +1,7 @@
 [tools]
 rust = { version = "1.96.1", components = "rustfmt,clippy" }
 node = "26.13.1" # only for the bundled bot (bot/) and the mineflayer feeder
+bun = "1.4.5" # builds and tests the web map (web/)
 
 # ---- spectators (the spectator server) ----
 

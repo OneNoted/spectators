@@ -1,0 +1,606 @@
+/* A survey sheet. Land nobody has seen is blank parchment (drawn in gl.ts); the panels are slips
+   of the same paper laid on top, inked in one dark brown. Names are set in an italic serif, the
+   way maps letter places; numbers are set in a plain sans with fixed-width digits. */
+
+:root {
+  --paper: #f1e8cf;
+  --paper-deep: #e4d7b3;
+  --parchment: #d7c8a0;
+  --ink: #2b2118;
+  --ink-soft: #6b5a45;
+  --rule: #b9a77f;
+  --redstone: #b3261e;
+  --lapis: #2749a8;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", "URW Palladio L", P052, Georgia, serif;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  --gap: 12px;
+}
+
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: var(--parchment);
+  color: var(--ink);
+  font: 15px/1.4 var(--serif);
+  -webkit-text-size-adjust: 100%;
+}
+
+#map {
+  position: fixed;
+  inset: 0;
+  touch-action: none;
+  cursor: grab;
+  outline: none;
+}
+#map.dragging {
+  cursor: grabbing;
+}
+#map.pointing {
+  cursor: pointer;
+}
+#map canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+#terrain {
+  image-rendering: pixelated;
+}
+#overlay {
+  pointer-events: none;
+}
+
+/* ---- slips of paper */
+.slip {
+  position: fixed;
+  background: var(--paper);
+  border: 1.5px solid var(--ink);
+  box-shadow: 3px 3px 0 rgba(43, 33, 24, 0.35);
+}
+button,
+select,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+button {
+  background: var(--paper);
+  border: 1.5px solid var(--ink);
+  padding: 4px 10px;
+  cursor: pointer;
+}
+button:hover {
+  background: var(--paper-deep);
+}
+button.quiet {
+  border-color: transparent;
+  background: none;
+  padding: 2px 6px;
+  color: var(--ink-soft);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+button.quiet:hover {
+  color: var(--ink);
+}
+button.primary {
+  background: var(--ink);
+  color: var(--paper);
+}
+button.primary:hover {
+  background: #44352a;
+}
+button.danger {
+  border-color: var(--redstone);
+  color: var(--redstone);
+}
+:focus-visible {
+  outline: 2.5px solid var(--lapis);
+  outline-offset: 2px;
+}
+input[type="search"],
+input:not([type]),
+input[type="number"],
+input[type="password"],
+textarea,
+select {
+  background: #fbf6e6;
+  border: 1.5px solid var(--ink);
+  border-radius: 0;
+  padding: 5px 8px;
+  width: 100%;
+}
+input[type="radio"],
+input[type="checkbox"] {
+  accent-color: var(--ink);
+  margin: 0 6px 0 0;
+}
+
+/* ---- the legend: find places */
+#legend {
+  top: var(--gap);
+  left: var(--gap);
+  width: min(328px, calc(100vw - 2 * var(--gap)));
+  max-height: calc(100vh - 2 * var(--gap) - 52px);
+  display: flex;
+  flex-direction: column;
+}
+#legend header {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 9px 12px 8px;
+  border-bottom: 1.5px solid var(--ink);
+}
+#title {
+  font-size: 19px;
+  font-style: italic;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  margin: 0;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#dimension {
+  width: auto;
+  padding: 2px 4px;
+  border-width: 0 0 1.5px;
+  background: none;
+}
+#legend-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 10px 12px 0;
+}
+#legend.folded #legend-body {
+  display: none;
+}
+#legend.folded header {
+  border-bottom: 0;
+}
+.tabs {
+  display: flex;
+  gap: 0;
+  margin-top: 10px;
+  border-bottom: 1.5px solid var(--ink);
+}
+.tabs button {
+  border: 1.5px solid transparent;
+  border-bottom: 0;
+  background: none;
+  padding: 4px 12px 5px;
+  margin-bottom: -1.5px;
+  color: var(--ink-soft);
+}
+.tabs button[aria-selected="true"] {
+  border-color: var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 600;
+}
+#panel {
+  overflow-y: auto;
+  min-height: 0;
+  padding: 8px 0 10px;
+  margin: 0 -12px;
+}
+#panel > p,
+#panel > .controls {
+  margin: 4px 12px 8px;
+  color: var(--ink-soft);
+}
+#panel .controls {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--ink);
+}
+#panel .controls select {
+  flex: 1;
+}
+
+/* kinds: a row of seals that switch a kind on or off */
+.kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 12px 10px;
+  border-bottom: 1px solid var(--rule);
+  margin-bottom: 4px;
+}
+.kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px 2px 3px;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  background: none;
+}
+.kind[aria-pressed="false"] {
+  opacity: 0.45;
+}
+.kind .n,
+.places .far,
+#readout,
+.num {
+  font-family: var(--sans);
+  font-variant-numeric: tabular-nums;
+  font-size: 12.5px;
+}
+.seal {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+.seal svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: var(--paper);
+  stroke-width: 1.3;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.places {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.places li button {
+  display: grid;
+  grid-template-columns: 20px 1fr auto;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  border: 0;
+  background: none;
+  text-align: left;
+  padding: 5px 12px;
+}
+.places li button:hover,
+.places li button[aria-current="true"] {
+  background: var(--paper-deep);
+}
+.places .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.places .name small {
+  color: var(--ink-soft);
+  font-size: 13px;
+  font-style: italic;
+}
+.places .far {
+  color: var(--ink-soft);
+}
+.places .flag {
+  width: 14px;
+  height: 11px;
+  border: 1.25px solid var(--ink);
+  justify-self: center;
+}
+.meter {
+  width: 20px;
+  height: 20px;
+  border: 1.5px solid var(--ink);
+  background: linear-gradient(to top, var(--ink) var(--share, 0%), transparent 0);
+}
+
+/* ---- layers */
+#layers {
+  top: var(--gap);
+  right: var(--gap);
+  padding: 8px 12px 6px;
+  width: 172px;
+}
+fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0 0 8px;
+}
+legend {
+  padding: 0;
+  font-style: italic;
+  color: var(--ink-soft);
+  margin-bottom: 2px;
+}
+#layers label {
+  display: flex;
+  align-items: center;
+  padding: 1.5px 0;
+  cursor: pointer;
+}
+#age-key {
+  margin: 0 0 8px;
+}
+#age-key .ramp {
+  display: block;
+  height: 8px;
+  border: 1px solid var(--ink);
+  background: linear-gradient(to right, #33a86b, #dbcc4d, #d47338, #6b4d57);
+}
+#age-key .ends {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-style: italic;
+  color: var(--ink-soft);
+}
+#embed {
+  padding-left: 0;
+}
+
+/* ---- zoom, readout */
+#zoom {
+  right: var(--gap);
+  bottom: calc(var(--gap) + 44px);
+  display: flex;
+  flex-direction: column;
+}
+#zoom button {
+  border: 0;
+  border-bottom: 1.5px solid var(--ink);
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  font: 600 19px/1 var(--sans);
+  display: grid;
+  place-items: center;
+}
+#zoom button:last-child {
+  border-bottom: 0;
+}
+#readout {
+  left: var(--gap);
+  right: var(--gap);
+  bottom: var(--gap);
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 6px 12px;
+  min-height: 32px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+#coords {
+  min-width: 15ch;
+}
+#what {
+  font: italic 14.5px var(--serif);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#seen {
+  color: var(--ink-soft);
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#bar i {
+  display: block;
+  height: 7px;
+  border: 1.5px solid var(--ink);
+  border-top: 0;
+}
+
+/* ---- transient slips */
+#notice {
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 16px 20px;
+  font-size: 16px;
+}
+#notice h2 {
+  margin: 0 0 6px;
+  font-size: 20px;
+  font-style: italic;
+}
+#notice p {
+  margin: 0 0 6px;
+}
+#notice code,
+#card code {
+  font: 13px var(--sans);
+  background: var(--paper-deep);
+  padding: 1px 5px;
+}
+#card {
+  padding: 10px 12px 8px;
+  width: 248px;
+  z-index: 3;
+}
+#card h3 {
+  margin: 0 0 2px;
+  font-size: 17px;
+  font-style: italic;
+  text-transform: capitalize;
+}
+#card p {
+  margin: 0 0 6px;
+}
+#card .acts {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin: 6px -6px 0;
+}
+#context {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+  z-index: 4;
+  min-width: 190px;
+}
+#context button {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: none;
+  text-align: left;
+  padding: 5px 14px;
+}
+#context button:hover {
+  background: var(--paper-deep);
+}
+#open-full {
+  left: var(--gap);
+  top: var(--gap);
+  padding: 4px 10px;
+  color: var(--ink);
+  font-style: italic;
+}
+
+dialog.slip {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(380px, calc(100vw - 24px));
+  padding: 16px 18px 14px;
+  color: var(--ink);
+}
+dialog::backdrop {
+  background: rgba(43, 33, 24, 0.35);
+}
+dialog h2 {
+  margin: 0 0 10px;
+  font-size: 20px;
+  font-style: italic;
+}
+dialog label {
+  display: block;
+  margin-bottom: 9px;
+  color: var(--ink-soft);
+  font-style: italic;
+}
+dialog label input,
+dialog label textarea {
+  display: block;
+  margin-top: 2px;
+  color: var(--ink);
+  font-style: normal;
+}
+dialog .row {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 10px;
+}
+dialog .row input {
+  font-family: var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+#pin-colours {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 10px;
+}
+#pin-colours legend {
+  float: left;
+  margin: 0 6px 0 0;
+}
+#pin-colours label {
+  margin: 0;
+  cursor: pointer;
+}
+#pin-colours input {
+  position: absolute;
+  opacity: 0;
+}
+#pin-colours span {
+  display: block;
+  width: 26px;
+  height: 20px;
+  border: 1.5px solid var(--ink);
+  clip-path: polygon(0 0, 100% 0, 80% 50%, 100% 100%, 0 100%);
+}
+#pin-colours input:checked + span {
+  outline: 2.5px solid var(--ink);
+  outline-offset: 2px;
+}
+#pin-colours input:focus-visible + span {
+  outline: 2.5px solid var(--lapis);
+  outline-offset: 2px;
+}
+#pin-error {
+  color: var(--redstone);
+  margin: 0 0 8px;
+  min-height: 0;
+}
+#pin-error:empty {
+  display: none;
+}
+.actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.actions span {
+  flex: 1;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* ---- embedded in another page: just the map and its zoom */
+body.embed #legend,
+body.embed #layers,
+body.embed #readout #what,
+body.embed #readout #seen {
+  display: none;
+}
+body.embed #readout {
+  right: auto;
+}
+
+/* ---- small screens: the legend becomes a sheet at the bottom */
+@media (max-width: 720px) {
+  #legend {
+    top: auto;
+    bottom: calc(var(--gap) + 44px);
+    max-height: 46vh;
+    width: calc(100vw - 2 * var(--gap) - 48px);
+  }
+  #layers {
+    width: 150px;
+    font-size: 14px;
+  }
+  #readout #seen,
+  #readout #bar {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #card {
+    animation: lift 120ms ease-out;
+  }
+  @keyframes lift {
+    from {
+      opacity: 0;
+      translate: 0 4px;
+    }
+  }
+}

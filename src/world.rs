@@ -239,6 +239,7 @@ impl World {
         self.marker = None;
         self.in_bundle = false;
         self.in_play = false;
+        self.terrain.unload_all(); // the subject's client starts over: nothing is loaded any more
     }
     fn clear_entities(&mut self) {
         self.entities.clear();
@@ -327,17 +328,21 @@ impl World {
                 if let Some(info) = parse_login(body) {
                     self.dimension = info.dimension;
                     self.terrain.set_world(format!("{:016x}", info.seed as u64));
+                    self.describe_dimension(info.dimension_type);
                 }
                 self.login = Some(p.raw.clone());
                 Live::Drop
             }
             P::RESPAWN => {
-                let dim = r.varint().and_then(|_| r.string()).unwrap_or_default();
+                let dimension_type = r.varint().unwrap_or(-1);
+                let dim = r.string().unwrap_or_default();
                 let dimension_changed = dim != self.dimension;
+                self.terrain.unload_all(); // a respawn starts a new client level, in any dimension
                 if dimension_changed {
                     self.clear_entities();
                     self.dimension = dim;
                 }
+                self.describe_dimension(dimension_type);
                 self.respawn = Some(p.clone());
                 Live::Respawn { packets: vec![p, pk::game_mode(3), pk::abilities(true)], dimension_changed }
             }
@@ -503,6 +508,20 @@ impl World {
         }
     }
 
+    /// Tell the map what the current dimension looks like (its height, its biomes), from the
+    /// registries the server sent.
+    fn describe_dimension(&mut self, dimension_type: i32) {
+        use spectators_atlas::registry;
+        let bodies = || self.config.iter().filter(|p| p.id() == C::REGISTRY_DATA).map(|p| p.body());
+        let biomes = bodies().find_map(registry::biomes).unwrap_or_default();
+        let types = bodies().find_map(registry::dimension_types).unwrap_or_default();
+        let info = usize::try_from(dimension_type).ok().and_then(|i| types.get(i)).and_then(|(name, info)| info.or_else(|| registry::vanilla_dimension(name)));
+        let info = info.or_else(|| registry::vanilla_dimension(&self.dimension)).or_else(|| registry::vanilla_dimension("overworld"));
+        if let Some(info) = info {
+            self.terrain.describe(&self.dimension, info, biomes);
+        }
+    }
+
     /// Keep the latest state of each locator-bar waypoint, stored as a TRACK (op is the first byte).
     fn track_waypoint(&mut self, p: &Pkt) {
         let body = p.body();
@@ -598,6 +617,7 @@ impl World {
 }
 
 struct LoginInfo {
+    dimension_type: i32,
     dimension: String,
     seed: i64,
 }
@@ -613,10 +633,10 @@ fn parse_login(body: &[u8]) -> Option<LoginInfo> {
         r.varint().ok()?; // max players, view distance, simulation distance
     }
     r.take(3).ok()?; // reduced debug info, death screen, limited crafting
-    r.varint().ok()?; // dimension type
+    let dimension_type = r.varint().ok()?;
     let dimension = r.string().ok()?;
     let seed = r.i64().ok()?;
-    Some(LoginInfo { dimension, seed })
+    Some(LoginInfo { dimension_type, dimension, seed })
 }
 
 /// Copy an add_entity packet with its position replaced, so the entity appears where it is now.

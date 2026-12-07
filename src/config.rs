@@ -25,6 +25,8 @@ pub struct Config {
     pub feed: FeedConfig,
     pub access: AccessConfig,
     pub terrain: TerrainConfig,
+    pub archive: ArchiveConfig,
+    pub map: MapConfig,
 }
 
 #[derive(Debug, Deserialize)]
@@ -54,15 +56,41 @@ pub struct AccessConfig {
     pub require_approval: bool,
 }
 
+/// Settings from before the world archive. Still accepted so old files load: turning `keep` or
+/// `persist` off turns the archive off; `max_chunks` no longer limits anything.
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TerrainConfig {
-    /// Keep chunks the subject has unloaded, so spectators can roam everywhere it's been.
     pub keep: bool,
-    /// Per dimension; the least recently seen chunks go first.
     pub max_chunks: usize,
-    /// Persist the cache across restarts.
     pub persist: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ArchiveConfig {
+    /// Keep every chunk the subject ever loads on disk, so the whole known world stays explorable.
+    /// Off: spectators only see what the subject has loaded right now.
+    pub enabled: bool,
+    /// Memory for recently read archived chunks, shared by all spectators.
+    pub cache_mb: usize,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MapConfig {
+    /// Serve the web map (needs the archive).
+    pub enabled: bool,
+    /// Where browsers reach it. Keep it on loopback unless everyone who can reach it may see the world.
+    pub listen: String,
+    /// Required (as a bearer token) to add, change or delete pins. Without one, only loopback
+    /// clients may edit.
+    pub edit_token: Option<String>,
+    /// The world seed, if you know it: structure candidates are then exact. It only applies to the
+    /// world it belongs to (checked against the hashed seed the server sends).
+    pub seed: Option<i64>,
+    /// A block colour file to use instead of the built-in palette (`spectators map palette` writes one).
+    pub palette: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -80,6 +108,8 @@ impl Default for Config {
             feed: FeedConfig::default(),
             access: AccessConfig::default(),
             terrain: TerrainConfig::default(),
+            archive: ArchiveConfig::default(),
+            map: MapConfig::default(),
         }
     }
 }
@@ -91,6 +121,17 @@ impl Default for FeedConfig {
 impl Default for TerrainConfig {
     fn default() -> Self {
         TerrainConfig { keep: true, max_chunks: 40_000, persist: true }
+    }
+}
+
+impl Default for ArchiveConfig {
+    fn default() -> Self {
+        ArchiveConfig { enabled: true, cache_mb: 64 }
+    }
+}
+impl Default for MapConfig {
+    fn default() -> Self {
+        MapConfig { enabled: true, listen: "127.0.0.1:25568".into(), edit_token: None, seed: None, palette: None }
     }
 }
 
@@ -108,6 +149,9 @@ impl Config {
         if let Some(i) = &mut cfg.feed.inject {
             i.script = resolve(&i.script).canonicalize().unwrap_or_else(|_| resolve(&i.script));
         }
+        cfg.map.palette = cfg.map.palette.as_deref().map(resolve);
+        cfg.archive.enabled &= cfg.terrain.keep && cfg.terrain.persist;
+        cfg.map.enabled &= cfg.archive.enabled;
         cfg.view_distance = cfg.view_distance.clamp(2, 32);
         Ok(cfg)
     }

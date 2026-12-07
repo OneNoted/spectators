@@ -66,10 +66,24 @@ fn main() -> Result<()> {
     }
 }
 
+/// The world archive lives in `<data>/world`. If it can't be opened the cam still runs, showing
+/// only what the subject has loaded.
+fn open_archive(cfg: &config::Config) -> Option<Arc<spectators_archive::Archive>> {
+    let options = spectators_archive::Options { cache_bytes: cfg.archive.cache_mb << 20, ..Default::default() };
+    match spectators_archive::Archive::open(&cfg.data_dir.join("world"), options) {
+        Ok(a) => Some(Arc::new(a)),
+        Err(e) => {
+            tracing::warn!("the world archive is unavailable ({e}); chunks won't be kept");
+            None
+        }
+    }
+}
+
 async fn run(cfg: config::Config) -> Result<()> {
     let admission = Arc::new(tokio::sync::Semaphore::new(32));
     let listener = tokio::net::TcpListener::bind(&cfg.listen).await?;
-    let hub = Arc::new(hub::Hub::new(&cfg));
+    let archive = cfg.archive.enabled.then(|| open_archive(&cfg)).flatten();
+    let hub = Arc::new(hub::Hub::new(&cfg, archive, None));
     tracing::info!(
         "listening on {} ({} mode{}), feed {}",
         cfg.listen,
