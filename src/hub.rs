@@ -495,7 +495,16 @@ impl Hub {
     /// Shutting down: archive what's loaded and wait until everything queued is on disk.
     pub fn save_terrain(&self) {
         for feed in &self.feeds {
-            feed.world.state().terrain.unload_all();
+            // After a panic under a world's lock that world can't be trusted, and saving it must
+            // not take the other feeds' terrain down with it. What it had loaded is in the
+            // archive as of its last checkpoint, at most a minute old.
+            match feed.world.saved() {
+                Some(mut w) => w.terrain.unload_all(),
+                None => tracing::error!(
+                    "{}'s world was left broken: its last updates are not saved",
+                    feed.name.as_deref().unwrap_or("the feed")
+                ),
+            }
         }
         if let Some(Err(e)) = self.archive.as_ref().map(|a| a.flush()) {
             tracing::warn!("flushing the archive: {e}");
