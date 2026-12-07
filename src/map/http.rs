@@ -447,6 +447,29 @@ async fn events(State(a): State<App>) -> impl IntoResponse {
     })
     .keep_alive(KeepAlive::new().interval(Duration::from_secs(20)))
 }
+/// A file of the site's own theme (`[map] theme`): its stylesheet, and the fonts and images beside
+/// it. Without a theme the stylesheet is empty, so the page can always ask for it.
+async fn theme(State(a): State<App>, Path(file): Path<String>) -> Reply<Response> {
+    let mime = match file.rsplit_once('.').map(|(_, extension)| extension) {
+        Some("css") => "text/css",
+        Some("woff2") => "font/woff2",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        _ => return Err(missing().into()),
+    };
+    // one plain file name: nothing that could lead out of the folder
+    let plain = !file.starts_with('.') && file.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    let body = match a.map.cfg.theme.as_ref().filter(|_| plain) {
+        Some(dir) => tokio::fs::read(dir.join(&file)).await.map_err(|_| missing())?,
+        None if file == "theme.css" => Vec::new(),
+        None => return Err(missing().into()),
+    };
+    let mut r = body.into_response();
+    r.headers_mut().insert(header::CONTENT_TYPE, mime.parse().unwrap());
+    r.headers_mut().insert(header::CACHE_CONTROL, "no-cache".parse().unwrap());
+    Ok(r)
+}
+
 type Asset = (&'static str, &'static str, &'static str, &'static [u8]);
 const ASSETS: &[Asset] = include!(concat!(env!("OUT_DIR"), "/map_assets.rs"));
 async fn asset(uri: Uri, h: HeaderMap) -> Reply<Response> {
@@ -496,6 +519,7 @@ pub(super) fn router(
         .route("/", get(asset))
         .route("/map.js", get(asset))
         .route("/map.css", get(asset))
+        .route("/theme/{file}", get(theme))
         .route("/api/info", get(info))
         .route("/api/events", get(events))
         .route("/api/blocks", get(|State(a): State<App>| async move { Json(a.map.blocks.clone()) }))

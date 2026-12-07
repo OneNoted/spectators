@@ -109,6 +109,12 @@ pub struct MapConfig {
     pub seed: Option<i64>,
     /// A block colour file to use instead of the built-in palette (`spectators map palette` writes one).
     pub palette: Option<PathBuf>,
+    /// A folder with the site's own look for the map: its `theme.css` is loaded after the map's
+    /// stylesheet, and the fonts and images beside it are served under `theme/`.
+    pub theme: Option<PathBuf>,
+    /// The address spectators join in Minecraft, as they would type it. The map then says how to
+    /// watch from the game. Leave it out when the cam isn't open to the map's visitors.
+    pub join_address: Option<String>,
 }
 
 impl Default for Config {
@@ -157,6 +163,8 @@ impl Default for MapConfig {
             edit_token: None,
             seed: None,
             palette: None,
+            theme: None,
+            join_address: None,
         }
     }
 }

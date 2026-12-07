@@ -37,6 +37,8 @@ export interface Info {
   structures: string[];
   sets: StructureSet[];
   can_edit: boolean;
+  /** The address spectators join in Minecraft, if the map is to say so. */
+  join: string | null;
 }
 export interface Blocks {
   names: string[];
