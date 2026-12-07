@@ -19,6 +19,7 @@ fn check(d: &Dimension, x: i32, z: i32, base: &[u8], patches: &[u8], seen: u32, 
     let c = d.get(x, z).unwrap().unwrap();
     assert_eq!((&c.base[..], &c.patches[..], c.seen, c.format), (base, patches, seen, format));
     assert!(d.contains(x, z).unwrap());
+    assert_eq!(d.seen(x, z).unwrap(), Some(seen));
     let info = d.region(x >> 5, z >> 5).unwrap().unwrap();
     let id = ((z & 31) * 32 + (x & 31)) as usize;
     assert_ne!(info.present[id / 64] & (1 << (id % 64)), 0);
@@ -34,6 +35,7 @@ fn round_trip_overwrite_patch_clear_and_reopen() {
     assert_eq!(a.stats().open_regions, 0);
     d.put_patches(-1, -33, "orphan".into(), 1);
     assert!(!d.contains(-1, -33).unwrap());
+    assert_eq!(d.seen(-1, -33).unwrap(), None, "updates without a chunk store nothing");
     assert!(d.get(-1, -33).unwrap().is_none());
     a.flush().unwrap();
     assert!(d.regions().unwrap().is_empty());

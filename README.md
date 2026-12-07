@@ -69,10 +69,11 @@ Tools can use the same data over HTTP: `GET /api/w/<world>/<dimension>/structure
 
 Every `level_chunk_with_light` packet the subject receives is kept exactly as the server sent it: block sections, biomes, block entities, heightmaps and light. Later block changes are kept alongside, one per block. Nothing is decoded or thrown away, so anything can be derived from it later, and sending an archived chunk to a spectator is one disk read.
 
-- **On disk:** `data/world/<world>/<dimension>/r.<x>.<z>.spr`, one file per 32×32 chunks, about 6.5 KB per chunk. A world is identified by the hashed seed the server sends.
+- **On disk:** `data/world/<world>/<dimension>/r.<x>.<z>.spr`, one file per 32×32 chunks, about 6.5 KB per chunk. A world is identified by the hashed seed the server sends. Two worlds with the same seed would share an archive; `[archive] world_id` puts a name of your choice in front of the hash to keep them apart.
 - **Lookup is O(1):** a region file starts with a table of its 1024 chunks. Nothing is loaded at startup; regions open when someone goes there, and a bounded number stay open.
 - **Memory is bounded:** only the chunks the subject has loaded right now are in memory, plus a small cache of recently read ones (`[archive] cache_mb`).
-- **The relay never waits for the disk:** the feed queues a write and moves on; a writer thread batches, syncs and compacts. Spectators' reads happen on their own, outside the lock the feed uses.
+- **The relay never waits for the disk:** the feed queues a write and moves on; a writer thread batches, syncs and compacts. Spectators' reads happen on their own, outside the lock the feed uses. If the disk falls so far behind that the queue fills up (512 MB), new writes are dropped rather than slowing the relay, and that is not kept quiet: the log warns, `spectators ctl status` counts them, and the web map shows a warning to everyone looking at it. A dropped chunk is stored again the next time the subject loads it.
+- **Dated by the subject, not by the server:** a tap that restarts or reconnects replays what the subject received in the meantime. Each chunk is stored with the time the subject saw it, and a replay never overwrites something the archive already has from a later moment, so catching up neither rewrites the archive nor makes old terrain look freshly visited.
 - **Crash-safe:** records are append-only and checksummed. After a crash, a region replays its tail and drops anything torn; at most the last second of writes is lost.
 - **Compaction is local:** when half of a region file is superseded data, that one file is rewritten.
 - **Live wins:** a chunk the subject has loaded is always served from the live copy and replaces an archived one a spectator already has.
@@ -86,7 +87,7 @@ A terrain cache from an earlier version (`data/terrain`) is moved into the archi
 | Subject | How |
 | --- | --- |
 | A human player | Install the Fabric jar as described [above](#spectate-yourself-in-normal-minecraft). |
-| A mineflayer bot | Load [`feeders/mineflayer.js`](feeders/mineflayer.js) in the bot: `require('./feeders/mineflayer.js')(bot, { port: 25567 })`. It needs the raw packet recorder from the bundled bot's `bot.js` (`globalThis.rawLog`), because the camera replays everything since login. |
+| A mineflayer bot | Load [`feeders/mineflayer.js`](feeders/mineflayer.js) in the bot: `require('./feeders/mineflayer.js')(bot, { port: 25567 })`. It needs the raw packet recorder from the bundled bot's `bot.js` (`globalThis.rawLog`, records of `{ state, name, buf, t }`), because the camera replays everything since login. |
 | The bundled bot | `mise run bot:setup`, then `mise run bot:start`. It loads the tap by itself. See [bot/](bot/README.md). |
 | Anything else | Implement the [feed protocol](#feed-protocol). |
 
@@ -172,8 +173,11 @@ From the tap:
 | 11 `EQUIPMENT` | JSON `{slots: [hex × 6]}`: main hand, offhand, feet, legs, chest, head (raw item stacks). |
 | 12 `OFFLINE` | JSON `{reason}`: the subject left. A new `HELLO` follows when it's back. |
 | 13 `INVENTORY` | JSON `{slots: [hex × 46]}` in player-window order. |
+| 14 `TIME` | `u64` unix milliseconds: when the subject received the packets that follow, until the next `TIME`. Optional. |
 
 To the tap: `0x81` with JSON `{req}` asks for a `POSITIONS` reply. Joins use it to place every entity exactly where the subject sees it, in stream order.
+
+Frame types a side doesn't know are skipped, so a newer tap works with an older server and the other way round. A tap that sends `TIME` sends one whenever the second changes, in the replay and live. Without it everything is dated by when the server heard it, which after a reconnect is the time of the replay. The tap's clock and the server's should agree; they usually run on the same machine.
 
 Packets must be the exact bytes the server sent. mineflayer's protocol library rewrites `set_equipment` buffers while parsing them, so the mineflayer feeder puts those bits back.
 

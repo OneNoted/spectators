@@ -29,7 +29,8 @@ const T = {
   DIG: 10,
   EQUIP: 11,
   OFFLINE: 12,
-  INV: 13
+  INV: 13,
+  TIME: 14
 }
 const R = { SNAP_REQ: 0x81 }
 const MAX_BACKLOG = 96 * 1024 * 1024
@@ -124,6 +125,28 @@ module.exports = function start(initialBot, { port = 25567, log = console.log, t
       sock.destroy()
     }
   }
+  // TIME says when the packets after it were received (unix ms), so a replayed history is dated by
+  // when it happened, not by when the proxy heard about it. One per second of packets is enough.
+  let stamped = 0 // the second the stream was last told about
+  function timeFrame(ms) {
+    const b = Buffer.allocUnsafe(8)
+    b.writeBigUInt64BE(BigInt(ms))
+    return frame(T.TIME, b)
+  }
+  function sendPacket(type, buf, ms) {
+    if (!sock) return
+    const sec = Math.floor(ms / 1000)
+    if (sec !== stamped) {
+      stamped = sec
+      send(T.TIME, timeFrame(ms)[1])
+    }
+    send(type, buf)
+  }
+  // A recorder that doesn't date its packets (`rec.t`) gets the time from us, from the moment we attach.
+  function dateRecords(ms) {
+    const log = globalThis.rawLog
+    for (let i = log.length - 1; i >= 0 && log[i].t === undefined; i--) log[i].t = ms
+  }
   function send(type, payload) {
     if (!sock) return
     const f = frame(type, payload)
@@ -169,7 +192,9 @@ module.exports = function start(initialBot, { port = 25567, log = console.log, t
       if (!sock || att !== a) return
       if (meta.state !== 'play' && meta.state !== 'configuration') return
       const buf = fix(meta.name, fullBuffer || buffer)
-      if (buf) send(meta.state === 'play' ? T.PLAY : T.CONF, buf)
+      const now = Date.now()
+      dateRecords(now)
+      if (buf) sendPacket(meta.state === 'play' ? T.PLAY : T.CONF, buf, now)
       trackInventory(meta.name, buf)
     }
     client.on('packet', onPacket)
@@ -383,6 +408,7 @@ module.exports = function start(initialBot, { port = 25567, log = console.log, t
     }
     live = false
     queue = []
+    stamped = 0
     const a = att
     const b = a.bot
     const hist = globalThis.rawLog.slice()
@@ -404,6 +430,10 @@ module.exports = function start(initialBot, { port = 25567, log = console.log, t
         if (r.state !== 'configuration' && r.state !== 'play') continue
         const buf = fix(r.name, r.buf)
         if (!buf) continue
+        if (r.t !== undefined && Math.floor(r.t / 1000) !== stamped) {
+          stamped = Math.floor(r.t / 1000)
+          rawWrite(timeFrame(r.t))
+        }
         rawWrite(frame(r.state === 'play' ? T.PLAY : T.CONF, buf))
         bytes += buf.length
       }
@@ -414,6 +444,7 @@ module.exports = function start(initialBot, { port = 25567, log = console.log, t
       for (const f of queue) rawWrite(f)
       queue = []
       live = true
+      stamped = 0 // the next live packet says what time it is
       a.sendEquip(true)
       a.sendInv(true)
       a.sendStatus()

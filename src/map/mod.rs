@@ -33,6 +33,7 @@ type Worker = JoinHandle<Result<index::Metrics>>;
 pub struct Map {
     root: PathBuf,
     cfg: MapConfig,
+    archive: Arc<Archive>,
     reader: Mutex<Connection>,
     clusters: Mutex<(Connection, queries::Clusters)>,
     events: broadcast::Sender<Event>,
@@ -47,7 +48,8 @@ fn readonly(root: &Path) -> Result<Connection> {
     Ok(Connection::open_with_flags(root.join("index.sqlite"), OpenFlags::SQLITE_OPEN_READ_ONLY)?)
 }
 fn seed(cfg: &MapConfig, world: &str) -> Option<i64> {
-    cfg.seed.filter(|s| format!("{:016x}", spectators_atlas::placement::obfuscate_seed(*s) as u64) == world)
+    let hashed = crate::terrain::hashed_seed(world);
+    cfg.seed.filter(|s| format!("{:016x}", spectators_atlas::placement::obfuscate_seed(*s) as u64) == hashed)
 }
 fn send(events: &broadcast::Sender<Event>, name: &'static str, data: Value) {
     if events.receiver_count() > 0 {
@@ -72,8 +74,9 @@ impl Map {
         let reader = Mutex::new(readonly(&root)?);
         let clusters = Mutex::new((readonly(&root)?, Default::default()));
         let done = stop.clone();
+        let indexed = archive.clone();
         let worker = std::thread::Builder::new().name("map-index".into()).spawn(move || {
-            let result = index.run(archive, rx, requests, |_| done.load(Ordering::Acquire), 64);
+            let result = index.run(indexed, rx, requests, |_| done.load(Ordering::Acquire), 64);
             if let Err(e) = &result {
                 tracing::error!("map has stopped updating: {e:#}; `spectators map reindex` rebuilds it");
             }
@@ -83,6 +86,7 @@ impl Map {
             Arc::new(Self {
                 root,
                 cfg: cfg.map.clone(),
+                archive,
                 reader,
                 clusters,
                 events,
@@ -94,6 +98,12 @@ impl Map {
             }),
             tx,
         ))
+    }
+    /// What the archive couldn't keep: writes dropped because its queue was full (they are lost
+    /// until the subject loads those chunks again) and failed writes (they stay queued and are retried).
+    fn archive_health(&self) -> Value {
+        let s = self.archive.stats();
+        serde_json::json!({"dropped": s.dropped, "write_errors": s.write_errors, "pending_bytes": s.pending_bytes})
     }
     fn finish(&self) -> Result<index::Metrics> {
         self.stop.store(true, Ordering::Release);

@@ -73,7 +73,8 @@ function start() {
   bot.loadPlugin(pathfinder)
 
   // Raw clientbound packet recorder for the spectator proxy (spectator.js, hot-loaded via eval).
-  // globalThis.rawLog = [{ state, name, buf }] since the last login; transient spam is skipped.
+  // globalThis.rawLog = [{ state, name, buf, t }] since the last login (t: when it arrived, unix ms);
+  // transient spam is skipped.
   const SKIP = new Set([
     'keep_alive',
     'ping',
@@ -103,7 +104,7 @@ function start() {
   globalThis.rawLog = []
   globalThis.rawEvents = new (require('events'))() // emits ('packet', { state, name, buf }) for every clientbound packet
   bot._client.on('raw', (buf, meta) => {
-    const rec = { state: meta.state, name: meta.name, buf: Buffer.from(buf) }
+    const rec = { state: meta.state, name: meta.name, buf: Buffer.from(buf), t: Date.now() }
     if (
       meta.state === 'login' ||
       (meta.state === 'configuration' &&

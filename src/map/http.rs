@@ -466,12 +466,19 @@ pub(super) fn router(map: Arc<Map>, hub: Arc<Hub>, subject: watch::Receiver<Opti
 }
 pub async fn serve(listener: tokio::net::TcpListener, map: Arc<Map>, hub: Arc<Hub>) -> Result<()> {
     let (tx, rx) = watch::channel(None);
-    let app = router(map, hub.clone(), rx);
+    let app = router(map.clone(), hub.clone(), rx);
     let poll = async move {
         let mut interval = tokio::time::interval(Duration::from_millis(250));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut health = map.archive_health();
         loop {
             interval.tick().await;
+            // open maps hear about lost archive writes as they happen (new ones read /api/info)
+            let now = map.archive_health();
+            if now["dropped"] != health["dropped"] || now["write_errors"] != health["write_errors"] {
+                send(&map.events, "archive", now.clone());
+                health = now;
+            }
             let live = subject(&hub);
             tx.send_if_modified(|previous| {
                 if let Some(s) = live {

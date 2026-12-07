@@ -408,6 +408,21 @@ legend {
 }
 
 /* ---- transient slips */
+/* the archive is losing writes: nobody looking at the map should miss it */
+#archive-warning {
+  left: 50%;
+  bottom: calc(var(--gap) + 48px);
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(560px, calc(100vw - 2 * var(--gap)));
+  margin: 0;
+  padding: 8px 14px;
+  border-color: var(--redstone);
+  box-shadow: 3px 3px 0 var(--redstone);
+  color: var(--redstone);
+  font-weight: 600;
+  z-index: 4;
+}
 #notice {
   top: 50%;
   left: 50%;
@@ -583,6 +598,10 @@ body.embed #readout {
 
 /* ---- small screens: the legend becomes a sheet at the bottom */
 @media (max-width: 720px) {
+  #archive-warning {
+    top: var(--gap);
+    bottom: auto;
+  }
   #legend {
     top: auto;
     bottom: calc(var(--gap) + 44px);

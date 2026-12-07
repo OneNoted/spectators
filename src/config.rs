@@ -74,6 +74,10 @@ pub struct ArchiveConfig {
     pub enabled: bool,
     /// Memory for recently read archived chunks, shared by all spectators.
     pub cache_mb: usize,
+    /// A name for the world being archived, put in front of the hashed seed the game server sends.
+    /// Without it a world is known by that hash alone, so two worlds with the same seed (a server
+    /// that was reset, two servers running the same map) would share one archive.
+    pub world_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -130,7 +134,7 @@ impl Default for TerrainConfig {
 
 impl Default for ArchiveConfig {
     fn default() -> Self {
-        ArchiveConfig { enabled: true, cache_mb: 64 }
+        ArchiveConfig { enabled: true, cache_mb: 64, world_id: None }
     }
 }
 impl Default for MapConfig {
@@ -161,6 +165,14 @@ impl Config {
             i.script = resolve(&i.script).canonicalize().unwrap_or_else(|_| resolve(&i.script));
         }
         cfg.map.palette = cfg.map.palette.as_deref().map(resolve);
+        if let Some(id) = &cfg.archive.world_id {
+            // it becomes part of a directory name and of the map's URLs
+            let plain = id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+            anyhow::ensure!(
+                plain && (1..=48).contains(&id.len()),
+                "[archive] world_id must be 1 to 48 letters, digits, '_' or '-' (got {id:?})"
+            );
+        }
         cfg.archive.enabled &= cfg.terrain.keep && cfg.terrain.persist;
         cfg.map.enabled &= cfg.archive.enabled;
         cfg.view_distance = cfg.view_distance.clamp(2, 32);
@@ -180,4 +192,25 @@ pub fn default_socket() -> PathBuf {
 #[cfg(windows)]
 pub fn default_socket() -> PathBuf {
     PathBuf::from(r"\\.\pipe\spectators")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load(toml: &str) -> Result<Config> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("spectators.toml");
+        std::fs::write(&path, toml).unwrap();
+        Config::load(&path)
+    }
+
+    #[test]
+    fn a_world_id_is_optional_and_must_be_a_plain_name() {
+        assert_eq!(load("").unwrap().archive.world_id, None);
+        assert_eq!(load("[archive]\nworld_id = \"my-server_2\"").unwrap().archive.world_id.as_deref(), Some("my-server_2"));
+        for bad in ["", "../elsewhere", "two words", "dotted.name", &"x".repeat(49)] {
+            assert!(load(&format!("[archive]\nworld_id = {bad:?}")).is_err(), "{bad:?} must be refused");
+        }
+    }
 }
