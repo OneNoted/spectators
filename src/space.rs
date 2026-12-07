@@ -20,6 +20,10 @@ impl<S, E: Clone> Space<S, E> {
     pub fn state(&self) -> std::sync::MutexGuard<'_, S> {
         self.state.lock().unwrap()
     }
+    /// The state, for saving it on the way out: `None` if a task panicked while changing it.
+    pub fn saved(&self) -> Option<std::sync::MutexGuard<'_, S>> {
+        self.state.lock().ok()
+    }
     pub fn new(state: S, capacity: usize) -> Self {
         Self { state: Mutex::new(state), events: broadcast::channel(capacity).0 }
     }

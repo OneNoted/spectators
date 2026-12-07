@@ -18,6 +18,7 @@ mod net;
 mod protocol;
 mod session;
 mod space;
+mod supervise;
 mod terrain;
 mod world;
 
@@ -116,9 +117,10 @@ async fn run(cfg: config::Config) -> Result<()> {
         (None, None)
     };
     let hub = Arc::new(hub::Hub::new(&cfg, archive, index));
+    let mut tasks = supervise::Tasks::default();
     if let Some(map) = map.clone() {
         let hub = hub.clone();
-        tokio::spawn(async move {
+        tasks.optional("the world map", async move {
             if let Err(e) = map.serve(hub).await {
                 tracing::warn!("world map HTTP server: {e:#}");
             }
@@ -135,16 +137,16 @@ async fn run(cfg: config::Config) -> Result<()> {
         tracing::warn!("offline mode on a public address: anyone can claim any name, including an admin's");
     }
 
-    let mut feeders = tokio::task::JoinSet::new();
     for (feed, connection) in hub.feeds.iter().zip(cfg.connections()) {
-        feeders.spawn(feed::run(feed.clone(), connection));
-        feeders.spawn(feed.clone().ticker());
+        let name = feed.name.as_ref().map_or("the feed".to_string(), |name| format!("the {name} feed"));
+        tasks.vital(name.clone(), feed::run(feed.clone(), connection));
+        tasks.vital(format!("{name}'s clock"), feed.clone().ticker());
     }
-    tokio::spawn(lobby::ticker(hub.clone()));
+    tasks.vital("the lobby", lobby::ticker(hub.clone()));
     let socket = cfg.control_socket.clone().unwrap_or_else(config::default_socket);
     {
         let hub = hub.clone();
-        tokio::spawn(async move {
+        tasks.optional("the control socket", async move {
             if let Err(e) = control::serve(hub, &socket).await {
                 tracing::warn!("control socket: {e:#}");
             }
@@ -161,7 +163,7 @@ async fn run(cfg: config::Config) -> Result<()> {
         std::future::pending::<()>().await;
     };
     tokio::pin!(terminate);
-    loop {
+    let failure = loop {
         tokio::select! {
             accepted = listener.accept() => {
                 let Ok((stream, _)) = accepted else { continue };
@@ -173,15 +175,20 @@ async fn run(cfg: config::Config) -> Result<()> {
                     }
                 });
             }
-            _ = tokio::signal::ctrl_c() => break,
-            _ = &mut terminate => break,
+            _ = tokio::signal::ctrl_c() => break None,
+            _ = &mut terminate => break None,
+            failure = tasks.failed() => break Some(failure),
         }
+    };
+    match &failure {
+        // Not something to carry on from: see `supervise`. A service manager starts us again.
+        Some(e) => tracing::error!("{e}; saving terrain and stopping, to be started again"),
+        None => tracing::info!("saving terrain and shutting down"),
     }
-    tracing::info!("saving terrain and shutting down");
-    feeders.shutdown().await;
+    tasks.stop().await;
     hub.save_terrain();
     if let Some(map) = map {
         map.close();
     }
-    Ok(())
+    failure.map_or(Ok(()), Err)
 }
