@@ -510,8 +510,8 @@ impl Feed {
         }
     }
 
-    /// Housekeeping: the subject's block-breaking animation (10x a second), and archiving the
-    /// updates of loaded chunks (every minute).
+    /// Housekeeping: the subject's block-breaking animation (10x a second), telling the map of
+    /// changed chunks (twice a second), and archiving the updates of loaded chunks (every minute).
     pub async fn ticker(self: Arc<Self>) {
         let mut tick = tokio::time::interval(Duration::from_millis(100));
         let mut n = 0u64;
@@ -519,6 +519,10 @@ impl Feed {
             tick.tick().await;
             n += 1;
             self.tick_dig();
+            // twice a second the map hears of the chunks whose blocks changed
+            if n.is_multiple_of(5) {
+                self.world.state().terrain.tell_changes();
+            }
             if n.is_multiple_of(600) {
                 let w = self.world.state();
                 w.terrain.checkpoint();

@@ -134,6 +134,14 @@ impl Tiles {
         e.dirty = true;
         Ok(&mut e.tile)
     }
+    /// Tiles were published that the map's viewers haven't been told of.
+    pub fn has_news(&self) -> bool {
+        !self.notices.is_empty()
+    }
+    /// Level-0 tiles whose parents are still to be redrawn.
+    pub fn pending(&self) -> usize {
+        self.pending.len()
+    }
     pub fn backlog(&self) -> usize {
         self.staged.len() + self.pending.len() + self.cache.values().filter(|e| e.dirty).count()
     }

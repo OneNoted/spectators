@@ -63,6 +63,8 @@ pub struct Chunk {
     readers: usize,
     /// Updates arrived since the chunk was last written to the archive.
     dirty: bool,
+    /// Updates arrived since the map was last told what the chunk looks like.
+    untold: bool,
 }
 
 struct Update {
@@ -180,7 +182,17 @@ pub(crate) fn split_section(p: &Pkt) -> Option<Vec<Pkt>> {
 
 impl Chunk {
     fn new(frame: Bytes) -> Self {
-        Chunk { frame, updates: HashMap::new(), light: Relit::default(), clock: 0, base_time: 0, seen: 0, readers: 0, dirty: false }
+        Chunk {
+            frame,
+            updates: HashMap::new(),
+            light: Relit::default(),
+            clock: 0,
+            base_time: 0,
+            seen: 0,
+            readers: 0,
+            dirty: false,
+            untold: false,
+        }
     }
     /// Constant time per changed block, however much of the chunk has been rebuilt: this runs on
     /// the feed's path.
@@ -223,6 +235,7 @@ impl Chunk {
         }
         self.seen = self.seen.max(seconds(time));
         self.dirty = true;
+        self.untold = true;
     }
     /// The updates in the order they should be replayed on top of the base.
     pub fn patches(&self) -> Vec<Pkt> {
@@ -326,6 +339,8 @@ pub struct SharedChunks(Arc<Mutex<DimensionTables>>);
 struct Dimension {
     name: Arc<str>,
     live: HashSet<(i32, i32)>,
+    /// Loaded chunks with updates the map hasn't been told of yet.
+    changed: HashSet<(i32, i32)>,
     chunks: ChunkTable,
     store: Option<Arc<Store>>,
 }
@@ -435,7 +450,7 @@ impl Terrain {
                 .as_ref()
                 .map(|w| self.shared.0.lock().unwrap().entry((w.clone(), name.clone())).or_default().clone())
                 .unwrap_or_default();
-            let d = Dimension { name: name.clone(), live: HashSet::new(), chunks, store };
+            let d = Dimension { name: name.clone(), live: HashSet::new(), changed: HashSet::new(), chunks, store };
             if let Some(world) = self.world.clone() {
                 self.import_legacy(&world, &d);
             }
@@ -518,7 +533,37 @@ impl Terrain {
         let mut chunks = d.chunks.lock().unwrap();
         let c = chunks.get_mut(&(x, z)).expect("loaded chunk");
         c.add(p, seen);
+        if c.untold {
+            d.changed.insert((x, z));
+        }
         true
+    }
+    /// Tell the map what the chunks that changed since the last call look like now. The archive
+    /// gets them at its own pace (`checkpoint`): this only keeps the map from lagging behind a
+    /// subject who is digging or building. Cheap when nothing changed, so it can be called often.
+    pub fn tell_changes(&mut self) {
+        let (Some(index), Some(world)) = (self.index.clone(), self.world.clone()) else { return };
+        if self.replaying {
+            return;
+        }
+        for d in self.dims.values_mut().filter(|d| !d.changed.is_empty()) {
+            let mut chunks = d.chunks.lock().unwrap();
+            for (x, z) in d.changed.drain() {
+                // another feed of this world may have told it already, or the subject let it go
+                let Some(c) = chunks.get_mut(&(x, z)).filter(|c| c.untold) else { continue };
+                c.untold = false;
+                let patches = encode_patches(&c.patches());
+                let _ = index.send(Ingest::Chunk {
+                    world: world.clone(),
+                    dimension: d.name.clone(),
+                    x,
+                    z,
+                    frame: c.frame.clone(),
+                    patches,
+                    seen: c.seen,
+                });
+            }
+        }
     }
     /// Whether the subject has this chunk loaded. Asking never opens a dimension it hasn't been to.
     pub fn has_live(&self, dim: &str, x: i32, z: i32) -> bool {
@@ -562,6 +607,7 @@ impl Terrain {
         if c.dirty {
             self.tell(Ingest::Chunk { world, dimension, x, z, frame: c.frame.clone(), patches, seen });
             c.dirty = false;
+            c.untold = false;
         } else {
             self.tell(Ingest::Seen { world, dimension, x, z, seen });
         }
@@ -826,6 +872,42 @@ mod tests {
         let events: Vec<Ingest> = rx.try_iter().collect();
         assert!(matches!(events[0], Ingest::Chunk { x: -3, z: 7, ref patches, .. } if patches.is_empty()));
         assert!(matches!(events[1], Ingest::Chunk { x: -3, z: 7, ref patches, .. } if !patches.is_empty()));
+    }
+
+    #[test]
+    fn the_map_hears_of_a_change_at_once_and_the_archive_at_its_checkpoint() {
+        let (_dir, archive, mut t, rx) = archived();
+        t.insert(DIM, 2, 3, &chunk(2, 3));
+        t.insert(DIM, 4, 3, &chunk(4, 3));
+        rx.try_iter().count();
+        t.tell_changes();
+        assert_eq!(rx.try_iter().count(), 0, "nothing changed: nothing to tell");
+
+        // a block breaks, and another in the same chunk: one telling, with both
+        assert!(t.patch(DIM, 2, 3, &block(33, 64, 49, 0)));
+        assert!(t.patch(DIM, 2, 3, &block(34, 64, 49, 0)));
+        t.tell_changes();
+        let told: Vec<_> = rx.try_iter().collect();
+        let [Ingest::Chunk { x: 2, z: 3, patches, .. }] = &told[..] else { panic!("one chunk told, the one that changed") };
+        assert_eq!(decode_patches(patches).len(), 2);
+        t.tell_changes();
+        assert_eq!(rx.try_iter().count(), 0, "told once");
+        // the archive hasn't been written for it: that is the checkpoint's work
+        archive.flush().unwrap();
+        let store = archive.dimension("00000000000000aa", DIM).unwrap();
+        assert!(store.get(2, 3).unwrap().unwrap().patches.is_empty());
+        t.checkpoint();
+        archive.flush().unwrap();
+        assert_eq!(decode_patches(&store.get(2, 3).unwrap().unwrap().patches).len(), 2);
+        assert_eq!(rx.try_iter().count(), 1, "the checkpoint tells the map what it archived");
+        t.tell_changes();
+        assert_eq!(rx.try_iter().count(), 0, "and that was the latest");
+
+        // a replay of old packets is not news
+        t.begin_replay();
+        t.patch(DIM, 4, 3, &block(65, 64, 49, 0));
+        t.tell_changes();
+        assert_eq!(rx.try_iter().count(), 0);
     }
 
     #[test]
