@@ -39,6 +39,18 @@ impl<'a> Reader<'a> {
         }
         Err(Malformed)
     }
+    /// A VarInt that may be negative, like a chunk coordinate.
+    pub fn signed(&mut self) -> Result<i32> {
+        let mut value = 0u32;
+        for shift in (0..=28).step_by(7) {
+            let b = self.byte()?;
+            value |= u32::from(b & 127) << shift;
+            if b < 128 {
+                return Ok(value as i32);
+            }
+        }
+        Err(Malformed)
+    }
     pub fn bytes(&mut self) -> Result<&'a [u8]> {
         let n = self.var()?;
         self.take(n as usize)

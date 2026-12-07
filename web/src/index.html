@@ -38,6 +38,7 @@
         <label><input type="radio" name="layer" value="height" /> Height</label>
         <label><input type="radio" name="layer" value="biomes" /> Biomes</label>
         <label><input type="radio" name="layer" value="age" /> Last seen</label>
+        <label><input type="radio" name="layer" value="light" /> Light</label>
       </fieldset>
       <fieldset>
         <legend>Over it</legend>
@@ -51,6 +52,12 @@
       <div id="age-key" hidden>
         <span class="ramp"></span>
         <span class="ends"><span>today</span><span>a week</span><span>months</span></span>
+      </div>
+      <div id="light-key" hidden>
+        <span class="ramp"></span>
+        <span class="ends"><span>dark</span><span>lamplight</span></span>
+        <span class="swatch always">Monsters spawn, day and night</span>
+        <span class="swatch night">Monsters spawn at night</span>
       </div>
       <button id="embed" class="quiet">Copy embed code</button>
     </section>

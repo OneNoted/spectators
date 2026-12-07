@@ -3,12 +3,14 @@ use spectators_atlas::{
     blocks::Blocks,
     chunk::*,
     poi::{kinds, scan},
-    summary::summarize,
+    summary::{summarize, FLOOR},
 };
 use support::*;
 
 const DIM: DimInfo = DimInfo { min_y: -64, height: 32, has_ceiling: false };
 const VANILLA: &[u8] = include_bytes!("fixtures/vanilla-26.3.chunk");
+const LIT: &[u8] = include_bytes!("fixtures/vanilla-26.3.lit-chunk");
+const LIGHT: &[u8] = include_bytes!("fixtures/vanilla-26.3.light");
 
 #[test]
 fn jar_packet_and_spawner() {
@@ -199,4 +201,81 @@ fn ceiling_scan_skips_open_sky_above_the_roof() {
     let out = summarize(&c, None);
     // stone floor, cave air, bedrock roof, open sky: the map shows the floor under the roof
     assert_eq!((out.height[0], out.block[0]), (-49, state("stone") as u16));
+}
+
+/// The light data that ends a chunk packet: a layer of sky light and one of block light, both
+/// for the upper of two sections.
+fn light(sky: &[u8; 2048], block: &[u8; 2048]) -> Vec<u8> {
+    let mut out = vec![1, 0b0100, 1, 0b0100, 0, 0];
+    for layer in [sky, block] {
+        out.push(1);
+        var(&mut out, 2048);
+        out.extend_from_slice(layer);
+    }
+    out
+}
+fn lit(layer: &mut [u8; 2048], x: usize, y: usize, z: usize, level: u8) {
+    let i = y * 256 + z * 16 + x;
+    layer[i / 2] |= level << (i % 2 * 4);
+}
+
+#[test]
+fn light_as_the_jar_writes_it_and_a_later_update() {
+    // two sections from y=-64: the upper one starts at -48
+    let mut c = ChunkData::parse(LIT, DIM).unwrap();
+    assert_eq!(c.light(2, -45, 5), (15, 9));
+    assert_eq!(c.light(2, -48, 5), (6, 0));
+    assert_eq!(c.light(3, -48, 4), (0, 14));
+    assert_eq!(c.light(2, -50, 5), (0, 0), "the lower section was sent as all dark");
+    assert_eq!(c.light(2, -70, 5), (0, 0), "below the world: whatever the next layer up says");
+    assert_eq!(c.light(2, -30, 5), (15, 0), "nothing was sent above the top section: open sky");
+    assert_eq!((c.light(16, -45, 5), c.light(2, 5000, 5), c.light(2, -5000, 5)), ((0, 0), (15, 0), (0, 0)));
+    assert_eq!(ChunkData::parse(VANILLA, DIM).unwrap().light(2, -30, 5), (0, 0), "a chunk sent without any light");
+
+    c.relight(LIGHT).unwrap();
+    assert_eq!(c.light(2, -45, 5), (15, 2), "the newer block light, the sky light as it was");
+    assert_eq!(c.light(3, -48, 4), (0, 0));
+    assert_eq!(c.light(0, -49, 0), (0, 11));
+
+    // an update for another chunk, or a damaged one, changes nothing
+    let mut elsewhere = LIGHT.to_vec();
+    elsewhere[5] = 6;
+    let mut c = ChunkData::parse(LIT, DIM).unwrap();
+    assert!(c.relight(&elsewhere).is_err());
+    assert!(c.relight(&LIGHT[..LIGHT.len() - 1]).is_err());
+    assert_eq!(c.light(2, -45, 5), (15, 9));
+    // and a chunk whose own light can't be read is still a chunk
+    let c = ChunkData::parse(&LIT[..LIT.len() - 1], DIM).unwrap();
+    assert_eq!((c.state(2, -47, 5), c.light(2, -45, 5)), (state("spawner"), (0, 0)));
+}
+
+#[test]
+fn columns_carry_the_light_at_a_monsters_feet() {
+    let mut sections = vec![];
+    section(&mut sections, 4096, 0, &single(state("stone")), &single(1));
+    section(&mut sections, 0, 0, &single(0), &single(1));
+    let (mut sky, mut block) = ([0xff; 2048], [0; 2048]);
+    lit(&mut block, 1, 0, 0, 5); // in the grass
+    lit(&mut block, 1, 1, 0, 9); // and above it
+    lit(&mut block, 2, 1, 0, 3); // above the leaves
+    sky[0] &= 0xf0; // (0, 0, 0) of the upper section: a roof somewhere overhead
+    let mut data = packet(&sections, &[0]);
+    data.extend(light(&sky, &block));
+    let c = ChunkData::parse(&data, DIM).unwrap();
+    // the stone's top is y=-49; x runs along the first row of columns
+    let overlay = Overlay::new([
+        (-31, -48, -48, state("short_grass")),
+        (-30, -48, -48, state("oak_leaves")),
+        (-29, -48, -48, state("water")),
+        (-28, -48, -48, state("oak_slab")),     // the first slab state is a top slab: a floor
+        (-27, -48, -48, state("oak_slab") + 3), // and a bottom slab isn't
+    ]);
+    let out = summarize(&c, Some(&overlay));
+    assert_eq!(out.light[0], FLOOR, "bare stone, dark, no sky");
+    assert_eq!(out.light[1], FLOOR | 0x70 | 5, "grass is stood in, not on");
+    assert_eq!(out.light[2], 0x70 | 3, "nothing spawns on leaves");
+    assert_eq!(out.light[3], 0x70, "or on water");
+    assert_eq!(out.light[4], FLOOR | 0x70);
+    assert_eq!(out.light[5], 0x70);
+    assert_eq!(out.light[6], FLOOR | 0x70, "the rest is open stone under the sky");
 }

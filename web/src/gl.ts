@@ -1,12 +1,12 @@
-// The WebGL2 renderer. Tiles carry data (block, height, water depth, biome), not pixels: the
+// The WebGL2 renderer. Tiles carry data (block, height, water depth, biome, light), not pixels: the
 // colours, relief shading and layers are all decided here, so switching a layer costs nothing.
 
 import type { Biome } from "./api";
 import { TILE, type Camera, type Size } from "./camera";
 import type { Loaded, TileData } from "./tiles";
 
-export type Layer = "terrain" | "height" | "biomes" | "age";
-const LAYERS: Layer[] = ["terrain", "height", "biomes", "age"];
+export type Layer = "terrain" | "height" | "biomes" | "age" | "light";
+const LAYERS: Layer[] = ["terrain", "height", "biomes", "age", "light"];
 
 export interface GpuTile {
   tex: WebGLTexture;
@@ -82,7 +82,8 @@ void main() {
   if (t.r == 65535u) discard;
   int h = int(t.g) - (t.g > 32767u ? 65536 : 0);
   float depth = float(t.b);
-  int biome = int(t.a);
+  int biome = int(t.a & 255u);
+  uint light = t.a >> 8;
 
   vec4 pal = texelFetch(uPalette, ivec2(int(t.r & 255u), int(t.r >> 8)), 0);
   int tint = int(pal.a * 255.0 + 0.5);
@@ -125,6 +126,16 @@ void main() {
     vec3 heat = ramp(t01, vec3(0.20, 0.66, 0.42), vec3(0.86, 0.80, 0.30), vec3(0.83, 0.45, 0.22), vec3(0.42, 0.30, 0.34));
     float grey = dot(c, vec3(0.3, 0.59, 0.11));
     c = mix(vec3(grey), heat, 0.72) * (0.75 + 0.5 * grey);
+  } else if (uLayer == 4) {
+    // The land by night: lamplight where there is block light, and red where a monster can
+    // spawn: full red where no sky reaches (day and night), a wash of it under open sky (night).
+    float lamp = float(light & 15u) / 15.0;
+    float sky = float((light >> 4) & 7u);
+    float grey = dot(c, vec3(0.3, 0.59, 0.11));
+    vec3 night = vec3(0.07, 0.09, 0.16) + grey * vec3(0.30, 0.33, 0.42);
+    vec3 glow = ramp(lamp, vec3(0.42, 0.20, 0.10), vec3(0.86, 0.50, 0.16), vec3(1.0, 0.80, 0.36), vec3(1.0, 0.96, 0.74));
+    c = lamp > 0.0 ? mix(night, glow * (0.62 + 0.55 * grey), 0.3 + 0.6 * lamp) : night;
+    if ((light & 128u) != 0u && lamp == 0.0) c = mix(c, vec3(0.86, 0.13, 0.11), sky == 0.0 ? 0.88 : 0.42);
   }
   // an inked shoreline where the drawing meets land nobody has seen
   if (!known(p + ivec2(1, 0)) || !known(p + ivec2(-1, 0)) || !known(p + ivec2(0, 1)) || !known(p + ivec2(0, -1))) c = mix(c, vec3(0.17, 0.13, 0.09), 0.55);

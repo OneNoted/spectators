@@ -377,9 +377,12 @@ impl Index {
                 let raw = decompress(frame.slice(r.pos..))?;
                 let (packet, body) = split_id(&raw).ok_or_else(|| anyhow!("missing chunk id"))?;
                 ensure!(packet == play::LEVEL_CHUNK_WITH_LIGHT, "wrong chunk packet");
-                let c = ChunkData::parse(body, info)?;
+                let mut c = ChunkData::parse(body, info)?;
                 ensure!((c.x, c.z) == (x, z), "misplaced chunk");
-                let overlay = overlay(&patches)?;
+                let (overlay, relit) = overlay(&patches)?;
+                for light in relit {
+                    let _ = c.relight(light); // the map can do without light
+                }
                 let columns = summary::summarize(&c, overlay.as_ref());
                 let points = poi::scan(&c, overlay.as_ref());
                 let key = (id, x >> 5, z >> 5);
@@ -557,11 +560,12 @@ impl Index {
         Ok(self.metrics)
     }
 }
-fn overlay(mut bytes: &[u8]) -> Result<Option<Overlay>> {
+/// The updates stored with a chunk: its changed blocks, and the bodies of its light updates in order.
+fn overlay(mut bytes: &[u8]) -> Result<(Option<Overlay>, Vec<&[u8]>)> {
+    let (mut updates, mut light) = (vec![], vec![]);
     if bytes.is_empty() {
-        return Ok(None);
+        return Ok((None, light));
     }
-    let mut updates = vec![];
     while !bytes.is_empty() {
         let mut r = Reader::new(bytes);
         let n = r.i32()?;
@@ -574,7 +578,9 @@ fn overlay(mut bytes: &[u8]) -> Result<Option<Overlay>> {
             let state = u32::try_from(r.varint()?)?;
             ensure!((state as usize) < Blocks::get().state_count(), "invalid patched state");
             updates.push(((pos >> 38) as i32, ((pos << 52) >> 52) as i32, ((pos << 26) >> 38) as i32, state));
+        } else if id == play::LIGHT_UPDATE {
+            light.push(body);
         }
     }
-    Ok(Some(Overlay::new(updates)))
+    Ok((Some(Overlay::new(updates)), light))
 }

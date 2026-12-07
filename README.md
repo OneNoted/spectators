@@ -52,7 +52,8 @@ It also mirrors entities, block changes, sounds, particles, boss bars, scoreboar
 Open **http://127.0.0.1:25568** while the server runs.
 
 - **Everything seen, and nothing else.** Stored chunks are drawn as a shaded relief map. Land nobody has loaded stays blank parchment, so the edge of the known world is the edge of the drawing.
-- **Layers.** Terrain, height, biomes, and *last seen*, which colours the map by how long ago the subject was there.
+- **Layers.** Terrain, height, biomes, *last seen*, which colours the map by how long ago the subject was there, and *light*.
+- **Light.** The land by night, from the light the server itself sent: lamplight glows around torches and lava, block by block, and every place a monster can spawn is red. Bright red spawns day and night (no sky above it), the darker wash only at night. What counts as a place to spawn comes from the game's own rules for each block ([`spawn-26.3.txt`](crates/atlas/data/spawn-26.3.txt)), so leaves, glass, slabs and water aren't marked. Zoomed out, one unlit block still shows. Hover for the exact level. It is the light as of when the subject last had the chunk loaded, and the Overworld's rule (no block light at all): the Nether's monsters also spawn in dim light.
 - **Places.** Structures are recognised from what's in the stored chunks: villages by their bells, libraries by their bookshelves, spawners with their mob, strongholds, trial chambers, ancient cities, portals, geodes, bases and more. Click one to fly the view there or copy its coordinates. The rules are two small text files, [`poi.txt`](crates/atlas/data/poi.txt) and [`structures.txt`](crates/atlas/data/structures.txt).
 - **Pins.** Right-click (or press and hold) to drop a named banner. Pins are saved by the server and shared by everyone who opens the map.
 - **Explore.** Most structures generate on a grid: one candidate per cell, in a fixed corner of it (villages: one per 34×34 chunks, inside the first 26×26). The Explore tab draws that grid, shows how much of each cell's candidate area has been seen, and lists the nearest cells still worth a visit. Put the world seed in `[map] seed` and each cell shows the exact chunk instead.
@@ -68,7 +69,7 @@ Tools can use the same data over HTTP: `GET /api/w/<world>/<dimension>/structure
 
 ## The world archive
 
-Every `level_chunk_with_light` packet the subject receives is kept exactly as the server sent it: block sections, biomes, block entities, heightmaps and light. Later block changes are kept alongside, one per block. Nothing is decoded or thrown away, so anything can be derived from it later, and sending an archived chunk to a spectator is one disk read.
+Every `level_chunk_with_light` packet the subject receives is kept exactly as the server sent it: block sections, biomes, block entities, heightmaps and light. Later block changes are kept alongside, one per block, with the light the server resent since. Nothing is decoded or thrown away, so anything can be derived from it later, and sending an archived chunk to a spectator is one disk read.
 
 - **On disk:** `data/world/<world>/<dimension>/r.<x>.<z>.spr`, one file per 32×32 chunks, about 6.5 KB per chunk. A world is identified by the hashed seed the server sends. Two worlds with the same seed would share an archive; `[archive] world_id` puts a name of your choice in front of the hash to keep them apart.
 - **Lookup is O(1):** a region file starts with a table of its 1024 chunks. Nothing is loaded at startup; regions open when someone goes there, and a bounded number stay open.

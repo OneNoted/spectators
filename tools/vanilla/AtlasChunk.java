@@ -54,6 +54,33 @@ public class AtlasChunk {
     byte[] bytes = new byte[buf.readableBytes()];
     buf.readBytes(bytes);
     System.out.println("CHUNK " + HexFormat.of().formatHex(bytes));
+
+    // The same chunk, lit. Light comes in layers from one below the world to one above it: four
+    // here. Sky light: the bottom section all dark, the top one as data, nothing for the rest.
+    var sky = new DataLayer();
+    sky.set(2, 3, 5, 15);
+    sky.set(2, 0, 5, 6);
+    var glow = new DataLayer();
+    glow.set(2, 3, 5, 9);
+    glow.set(3, 0, 4, 14);
+    var lit = new ClientboundLightUpdatePacketData(BitSet.valueOf(new long[]{0b0100}), BitSet.valueOf(new long[]{0b0100}),
+      BitSet.valueOf(new long[]{0b0010}), mask, List.of(sky.getData()), List.of(glow.getData()));
+    buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY));
+    ClientboundLevelChunkWithLightPacket.STREAM_CODEC.encode(buf, new ClientboundLevelChunkWithLightPacket(-3, 5, chunk, lit));
+    bytes = new byte[buf.readableBytes()];
+    buf.readBytes(bytes);
+    System.out.println("LIT " + HexFormat.of().formatHex(bytes));
+    // And a light update for it: block light for both sections, the top one's replaced.
+    var low = new DataLayer();
+    low.set(0, 15, 0, 11);
+    var later = new DataLayer();
+    later.set(2, 3, 5, 2);
+    var update = new ClientboundLightUpdatePacketData(mask, BitSet.valueOf(new long[]{0b0110}), mask, mask, List.of(), List.of(low.getData(), later.getData()));
+    var plain = Unpooled.buffer();
+    ClientboundLightUpdatePacket.STREAM_CODEC.encode(plain, new ClientboundLightUpdatePacket(-3, 5, update));
+    bytes = new byte[plain.readableBytes()];
+    plain.readBytes(bytes);
+    System.out.println("LIGHT " + HexFormat.of().formatHex(bytes));
     for (int i = 0; i <= 256; i++) top.getStates().set(i & 15, i >> 8, (i >> 4) & 15, Block.stateById(i));
     System.out.printf("DIRECT %d states, %d bits%n", Block.BLOCK_STATE_REGISTRY.size(), top.getStates().bitsPerEntry());
     System.exit(0);

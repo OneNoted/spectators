@@ -1,6 +1,6 @@
 use std::{env, fs, path::PathBuf};
 
-const INDEX_FORMAT: u64 = 1;
+const INDEX_FORMAT: u64 = 2;
 
 fn hash(bytes: &[u8], start: u64) -> u64 {
     bytes.iter().fold(start, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100000001b3))
