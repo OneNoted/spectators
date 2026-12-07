@@ -23,7 +23,7 @@
     "mineflayer-pathfinder": "^2.4.5",
     "prismarine-chunk": "1.41.0",
     "prismarine-physics": "1.11.1",
-    "vec3": "0.1.10"
+    "vec3": "0.2.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
