@@ -30,6 +30,7 @@ mod kind {
     pub const OFFLINE: u8 = 12;
     pub const INVENTORY: u8 = 13;
     pub const TIME: u8 = 14;
+    pub const CONTAINER: u8 = 15;
 }
 /// Requests to the tap.
 pub const REQUEST_POSITIONS: u8 = 0x81;
@@ -114,6 +115,7 @@ async fn read_loop(hub: &Arc<Feed>, mut r: BufReader<tokio::net::tcp::OwnedReadH
             kind::DIG => hub.on_dig(&json()),
             kind::EQUIPMENT => hub.on_equipment(&json()),
             kind::INVENTORY => hub.on_inventory(&json()),
+            kind::CONTAINER => hub.on_container(&json()),
             kind::TIME => {
                 if let Some(millis) = payload.get(..8).map(|b| u64::from_be_bytes(b.try_into().expect("eight bytes"))) {
                     hub.on_time(millis);

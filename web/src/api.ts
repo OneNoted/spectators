@@ -93,6 +93,34 @@ export interface Subject {
   live: boolean;
 }
 
+/** A container as a subject last saw it: `[item, count]` in all, the most first. */
+export interface Stored {
+  dimension: string;
+  x: number;
+  y: number;
+  z: number;
+  /** The other half of a double chest. */
+  also: [number, number, number] | null;
+  block: string;
+  /** Set for an ender chest: its contents belong to this player, wherever it was opened. */
+  owner: string | null;
+  title: string | null;
+  /** Unix seconds. */
+  seen: number;
+  by: string;
+  slots: number;
+  used: number;
+  items: [string, number][];
+  /** What is inside the shulker boxes and bundles among them. */
+  packed: [string, number][];
+}
+/** What a subject has on it right now. */
+export interface Carried {
+  name: string;
+  world: string;
+  items: [string, number][];
+}
+
 export class Api {
   constructor(
     private base = "",
@@ -135,6 +163,8 @@ export class Api {
   explore = (world: string, dim: string, set: string, near: [number, number], limit = 30) =>
     this.json<Grid>(`${this.dim(world, dim)}/explore?set=${encodeURIComponent(set)}&near=${Math.round(near[0])},${Math.round(near[1])}&limit=${limit}`);
   markers = (world: string, dim: string) => this.json<Marker[]>(`${this.dim(world, dim)}/markers`);
+  containers = (world: string) => this.json<Stored[]>(`/api/w/${encodeURIComponent(world)}/containers`);
+  carried = (world: string) => this.json<Carried[]>(`/api/w/${encodeURIComponent(world)}/carried`);
   addMarker = (world: string, dim: string, m: MarkerDraft) =>
     this.json<Marker>(`${this.dim(world, dim)}/markers`, { method: "POST", body: JSON.stringify(m) });
   saveMarker = (m: Marker) => this.json<Marker>(`/api/markers/${m.id}`, { method: "PUT", body: JSON.stringify(m) });
@@ -146,7 +176,7 @@ export class Api {
     /** `null` when a stream starts: it introduces everyone again, so forget who was known. */
     entities(e: EntityDelta | null): void;
     tiles(e: { world: string; dimension: string; tiles: TileRef[] }): void;
-    markers(e: { world: string; dimension: string }): void;
+    markers(e: { world: string; dimension: string }): void; containers(): void; carried(list: Carried[]): void;
     archive(e: ArchiveHealth): void;
     resync(): void;
   }): EventSource {
@@ -155,6 +185,8 @@ export class Api {
     es.addEventListener("entities", (e) => on.entities(JSON.parse((e as MessageEvent<string>).data) as EntityDelta));
     es.addEventListener("tiles", (e) => on.tiles(JSON.parse((e as MessageEvent<string>).data)));
     es.addEventListener("markers", (e) => on.markers(JSON.parse((e as MessageEvent<string>).data)));
+    es.addEventListener("containers", () => on.containers());
+    es.addEventListener("carried", (e) => on.carried(JSON.parse((e as MessageEvent<string>).data) as Carried[]));
     es.addEventListener("archive", (e) => on.archive(JSON.parse((e as MessageEvent<string>).data)));
     // we fell behind (or the connection dropped and came back): some updates were missed
     es.addEventListener("resync", () => on.resync());

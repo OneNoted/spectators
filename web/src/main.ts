@@ -1,6 +1,6 @@
 // The map page: state, input and the panels around the map.
 
-import { Api, type ArchiveHealth, type Biome, type Blocks, type Cell, type Grid, type Info, type Marker, type Structure, type Subject, type World } from "./api";
+import { Api, type ArchiveHealth, type Biome, type Blocks, type Carried, type Cell, type Grid, type Info, type Marker, type Stored, type Structure, type Subject, type World } from "./api";
 import { age, bounds, clampScale, formatHash, levelFor, parseHash, scaleBar, toWorld, zoomAt, type Camera, type Size } from "./camera";
 import { Entities, type Entity } from "./entities";
 import { Renderer, type GpuTile, type Layer } from "./gl";
@@ -50,6 +50,12 @@ const entities = new Entities();
 let showPlayers = true;
 let showCreatures = true;
 let showThings = true;
+/** What the subjects found in the containers they opened, in every dimension of this world, and what they carry. */
+let stored: Stored[] = [];
+let carried: Carried[] = [];
+let showContainers = true;
+/** The containers that hold what the search box asks for, with how many. */
+let holding: Map<Stored, number> | null = null;
 /** Who the last `subjects` event listed, to tell when the people in the legend change. */
 let people = "";
 let grid: Grid | null = null;
@@ -108,6 +114,8 @@ function frame(): void {
     markers: showPlaces ? markers : [],
     subjects: subjects.filter((s) => s.world === world?.id && s.dimension === dim),
     entities: world ? entities.in(world.id, dim, t).filter(wanted) : [],
+    containers: showContainers ? stored.filter((c) => !c.owner && c.dimension === dim) : [],
+    holding,
     now: Date.now() / 1000,
     grid,
     chunkGrid,
@@ -197,6 +205,23 @@ async function loadStructures(): Promise<void> {
   renderPanel();
   invalidate();
 }
+async function loadContainers(): Promise<void> {
+  if (!world) return;
+  const w = world.id;
+  const [list, pockets] = await Promise.all([api.containers(w).catch(() => stored), api.carried(w).catch(() => carried)]);
+  if (world?.id !== w) return;
+  [stored, carried] = [list, pockets];
+  // the same container, as it is now
+  if (selected?.type === "container") {
+    const was = selected.item;
+    const now = stored.find((c) => c.dimension === was.dimension && c.x === was.x && c.y === was.y && c.z === was.z && c.owner === was.owner);
+    selected = now ? { type: "container", item: now } : null;
+    if (now) select(selected);
+    else closeCard();
+  }
+  renderPanel();
+  invalidate();
+}
 async function loadMarkers(): Promise<void> {
   if (!world) return;
   const [w, d] = [world.id, dim];
@@ -248,6 +273,8 @@ const far = (x: number, z: number): HTMLElement => el("span", { className: "far"
 function renderPanel(): void {
   const panel = $("panel");
   const q = query.trim().toLowerCase();
+  holding = q.length < 2 ? null : new Map(stored.flatMap((c) => (has(within(c), q).n ? [[c, has(within(c), q).n] as const] : [])));
+  if (holding && !holding.size) holding = null;
   const coords = /^(-?\d+)[\s,]+(?:(-?\d+)[\s,]+)?(-?\d+)$/.exec(query.trim());
   const out: Node[] = [];
 
@@ -259,6 +286,8 @@ function renderPanel(): void {
     for (const s of structures) counts.set(s.kind, (counts.get(s.kind) ?? 0) + 1);
     const people = peopleRows(q);
     if (people.length) out.push(el("ul", { className: "places people" }, people));
+    const things = q.length < 2 ? [] : itemRows(q);
+    if (things.length) out.push(el("ul", { className: "places people" }, things));
     if (tab === "found" && !q) {
       if (!structures.length) out.push(el("p", { textContent: "No structures found in the stored chunks yet. They're recognised from what's in a chunk: bells, bookshelves, spawners, portal frames and more." }));
       else {
@@ -284,7 +313,7 @@ function renderPanel(): void {
     const found = structures.filter((s) => !hiddenKinds.has(s.kind) && (!q || label(s.kind).includes(q) || s.detail.includes(q))).sort((a, b) => distance(a.x, a.z) - distance(b.x, b.z));
     const items = [...pins.map(markerRow), ...found.slice(0, 80).map(structureRow)];
     if (items.length) out.push(el("ul", { className: "places" }, items));
-    else if (q && !people.length) out.push(el("p", { textContent: `Nothing called "${query.trim()}" yet. Try a kind of place, like village or spawner, or coordinates like 120 -340.` }));
+    else if (q && !people.length && !things.length) out.push(el("p", { textContent: `Nothing called "${query.trim()}" yet. Try a kind of place, like village or spawner, an item like iron, or coordinates like 120 -340.` }));
   } else if (tab === "pins") {
     if (!markers.length) out.push(el("p", { textContent: info?.can_edit === false ? "No pins yet." : "No pins yet. Right-click the map (or press and hold) where you want one." }));
     else out.push(el("ul", { className: "places" }, [...markers].sort((a, b) => distance(a.x, a.z) - distance(b.x, b.z)).map(markerRow)));
@@ -310,19 +339,55 @@ function markerRow(m: Marker): HTMLElement {
   return el("li", {}, [row(flag, m.label, m.note, far(m.x, m.z), () => select({ type: "marker", item: m }, true), selected?.type === "marker" && selected.item.id === m.id)]);
 }
 
+const who = (kind: string, away: boolean): HTMLElement => el("span", { className: `who ${kind}${away ? " away" : ""}` });
+const elsewhere = (d: string): HTMLElement => el("span", { className: "far", textContent: label((world?.dimensions.find((x) => x.id === d)?.name ?? d).replace(/^minecraft:/, "").replace(/^the_/, "")) });
+const where = (p: { x: number; z: number; dimension: string }): HTMLElement => (p.dimension === dim ? far(p.x, p.z) : elsewhere(p.dimension));
+/** Go to something that may be in another dimension. */
+function visit(hit: Hit & { item: { x: number; z: number; dimension: string } }): void {
+  const { x, z, dimension } = hit.item;
+  if (dimension === dim) return select(hit, true);
+  // like any other move of the view, this ends following: it would pull the view straight back
+  if (follow) setFollow(false);
+  void openDimension(dimension, { x, z, scale: Math.max(camera.scale, 2) }).then(() => select(hit));
+}
+
+/** How many of what's asked for is among these items, and which of them: "iron" finds ingots, ore and tools alike. */
+function has(items: [string, number][], q: string): { n: number; names: string[] } {
+  const hits = items.filter(([name]) => label(name).includes(q));
+  return { n: hits.reduce((n, [, count]) => n + count, 0), names: [...new Set(hits.map(([name]) => label(name)))] };
+}
+/** Everything in a container, with what is packed inside the shulker boxes and bundles in it. */
+const within = (c: Stored): [string, number][] => [...c.items, ...(c.packed ?? [])];
+const several = (names: string[]): string => (names.length > 2 ? `${names.slice(0, 2).join(", ")} and ${names.length - 2} more` : names.join(" and "));
+const boxName = (c: Stored): string => (c.owner ? `${c.by}'s ender chest` : (c.title ?? label(c.block)));
+/** Where an item is: on the players being watched, then in the containers they have looked into, the most first. */
+function itemRows(q: string): HTMLElement[] {
+  if (!world) return [];
+  const rows: [number, HTMLElement][] = [];
+  for (const k of carried) {
+    const s = subjects.find((s) => s.world === world!.id && s.name === k.name);
+    const { n, names } = has(k.items, q);
+    if (!s || !n) continue;
+    const hit: Hit = { type: "subject", item: s };
+    rows.push([Infinity, el("li", {}, [row(who("subject", !s.live), `${fmt(n)} ${several(names)}`, `carried by ${s.name}`, where(s), () => visit(hit))])]);
+  }
+  for (const [c, n] of holding ?? []) {
+    const hit: Hit = { type: "container", item: c };
+    const sub = `${boxName(c)}, seen ${age(Date.now() / 1000 - c.seen)}`;
+    rows.push([n, el("li", {}, [row(el("span", { className: "crate" }), `${fmt(n)} ${several(has(within(c), q).names)}`, sub, where(c), () => visit(hit), selected?.type === "container" && selected.item === c)])]);
+  }
+  return rows.sort((a, b) => b[0] - a[0]).slice(0, 40).map(([, li]) => li);
+}
+/** What's in something, the most first. */
+function itemList(items: [string, number][]): HTMLElement {
+  const lines = items.slice(0, 30).map(([name, n]) => el("li", {}, [el("span", { className: "num", textContent: fmt(n) }), ` ${label(name)}`]));
+  if (items.length > 30) lines.push(el("li", { className: "more", textContent: `and ${items.length - 30} more kinds` }));
+  return el("ul", { className: "items" }, lines);
+}
+
 /** Everyone known in this world: the players being watched, then whoever they see or last saw. */
 function peopleRows(q: string): HTMLElement[] {
   if (!world) return [];
-  const who = (kind: string, away: boolean): HTMLElement => el("span", { className: `who ${kind}${away ? " away" : ""}` });
-  const elsewhere = (d: string): HTMLElement => el("span", { className: "far", textContent: label((world?.dimensions.find((x) => x.id === d)?.name ?? d).replace(/^minecraft:/, "").replace(/^the_/, "")) });
-  const where = (p: { x: number; z: number; dimension: string }): HTMLElement => (p.dimension === dim ? far(p.x, p.z) : elsewhere(p.dimension));
-  const visit = (hit: Hit & { item: { x: number; z: number; dimension: string } }): void => {
-    const { x, z, dimension } = hit.item;
-    if (dimension === dim) return select(hit, true);
-    // like any other move of the view, this ends following: it would pull the view straight back
-    if (follow) setFollow(false);
-    void openDimension(dimension, { x, z, scale: Math.max(camera.scale, 2) }).then(() => select(hit));
-  };
   const rows: HTMLElement[] = [];
   for (const s of subjects) {
     if (s.world !== world.id || (q && !s.name.toLowerCase().includes(q))) continue;
@@ -426,7 +491,19 @@ function select(hit: Hit | null, fly = false): void {
     body.push(el("h3", { textContent: hit.item.label }));
     if (hit.item.note) body.push(el("p", { textContent: hit.item.note }));
   } else if (hit.type === "subject") {
-    body.push(el("h3", { textContent: hit.item.name }), el("p", { textContent: hit.item.live ? "Playing now" : "Last seen here" }));
+    const s = hit.item;
+    body.push(el("h3", { textContent: s.name }), el("p", { textContent: s.live ? "Playing now" : "Last seen here" }));
+    const pockets = carried.find((k) => k.world === s.world && k.name === s.name);
+    if (s.live && pockets?.items.length) body.push(el("h4", { textContent: "Carrying" }), itemList(pockets.items));
+    const ender = stored.find((c) => c.owner && c.by === s.name);
+    if (ender) body.push(el("h4", { textContent: `Ender chest, seen ${age(Date.now() / 1000 - ender.seen)}` }), itemList(ender.items));
+    if (ender?.packed?.length) body.push(el("h4", { textContent: "Packed inside its boxes" }), itemList(ender.packed));
+  } else if (hit.type === "container") {
+    const c = hit.item;
+    body.push(el("h3", { textContent: boxName(c)[0]!.toUpperCase() + boxName(c).slice(1) }));
+    body.push(el("p", { textContent: `Seen ${age(Date.now() / 1000 - c.seen)} by ${c.by}. ${c.used ? `${c.used} of ${c.slots} slots in use.` : "It was empty."}` }));
+    if (c.items.length) body.push(itemList(c.items));
+    if (c.packed?.length) body.push(el("h4", { textContent: "Packed inside its boxes" }), itemList(c.packed));
   } else if (hit.type === "entity") {
     const e = hit.item;
     const what = e.class === "player" ? "Player" : e.name ? label(e.kind) : "";
@@ -448,7 +525,7 @@ function select(hit: Hit | null, fly = false): void {
           closeCard();
         }),
       );
-  } else if (hit.type !== "entity") acts.append(act("Pin this", () => editPin({ x: Math.round(x), y, z: Math.round(z), label: hit.type === "structure" ? label(hit.item.kind) : label(exploreSet), color: BANNERS[0]!, note: "" })));
+  } else if (hit.type !== "entity") acts.append(act("Pin this", () => editPin({ x: Math.round(x), y, z: Math.round(z), label: hit.type === "structure" ? label(hit.item.kind) : hit.type === "container" ? boxName(hit.item) : label(exploreSet), color: BANNERS[0]!, note: "" })));
   body.push(acts);
   card.replaceChildren(...body);
   const [px, py] = [(x - camera.x) * camera.scale + size.w / 2, (z - camera.z) * camera.scale + size.h / 2];
@@ -714,11 +791,13 @@ const overIt: [string, (on: boolean) => void][] = [
   ["opt-players", (on) => (showPlayers = on)],
   ["opt-creatures", (on) => (showCreatures = on)],
   ["opt-things", (on) => (showThings = on)],
+  ["opt-containers", (on) => (showContainers = on)],
 ];
 for (const [id, set] of overIt) {
   $<HTMLInputElement>(id).onchange = (e) => {
     set((e.target as HTMLInputElement).checked);
     if (selected?.type === "entity" && !wanted(selected.item)) select(null);
+    if (selected?.type === "container" && !showContainers) select(null);
     renderPanel();
     invalidate();
   };
@@ -877,6 +956,16 @@ async function start(): Promise<void> {
     markers(e) {
       if (world && e.world === world.id && e.dimension === dim) void loadMarkers();
     },
+    containers() {
+      // a subject emptying a chest changes it slot by slot: once it has settled is soon enough
+      clearTimeout(containerTimer);
+      containerTimer = window.setTimeout(() => void loadContainers(), 800);
+    },
+    carried(list) {
+      carried = list.filter((k) => k.world === world?.id);
+      if (query.trim().length >= 2 && tab !== "explore") renderPanel();
+      if (selected?.type === "subject") select(selected);
+    },
     archive: showArchiveHealth,
     resync() {
       void api.info().then((i) => showArchiveHealth(i.archive), () => {});
@@ -884,6 +973,7 @@ async function start(): Promise<void> {
       const [w, d] = [world.id, dim];
       void api.tiles(w, d).then(({ tiles: refs }) => world?.id === w && dim === d && tiles.update(refs), () => {});
       void loadMarkers();
+      void loadContainers();
       scheduleStructures();
     },
   });
@@ -893,6 +983,7 @@ async function start(): Promise<void> {
     invalidate();
   }, 30_000);
   if (!world) return;
+  void loadContainers();
   biomes = await api.biomes(world.id).catch(() => []);
   renderer.setBiomes(biomes);
   const dims = $<HTMLSelectElement>("dimension");
@@ -920,6 +1011,7 @@ function showArchiveHealth(health: ArchiveHealth | undefined): void {
   }
 }
 
+let containerTimer = 0;
 let structureTimer = 0;
 function scheduleStructures(): void {
   if (structureTimer) return;
