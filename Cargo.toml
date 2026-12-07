@@ -20,7 +20,7 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 subtle = "2"
 spectators-archive = { path = "crates/archive" }
 spectators-atlas = { path = "crates/atlas" }
-base64 = "0.22"
+base64 = "0.23"
 anyhow = "1"
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
