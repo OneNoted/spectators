@@ -201,23 +201,26 @@ module.exports = function start(initialBot, { port = Number(process.env.BOT_SPEC
     client.on('packet', onPacket)
 
     let last = ''
+    a.sendPose = (force) => {
+      const p = pose()
+      const k = `${p.x},${p.y},${p.z},${p.yaw},${p.pitch},${p.onGround}`
+      if (force || k !== last) {
+        last = k
+        const x = Buffer.allocUnsafe(33)
+        x.writeDoubleBE(p.x, 0)
+        x.writeDoubleBE(p.y, 8)
+        x.writeDoubleBE(p.z, 16)
+        x.writeFloatBE(p.yaw, 24)
+        x.writeFloatBE(p.pitch, 28)
+        x[32] = p.onGround ? 1 : 0
+        send(T.POSE, x)
+      }
+    }
     let digKey = null
     const onTick = () => {
       try {
         if (!sock || !b.entity) return
-        const p = pose()
-        const k = `${p.x},${p.y},${p.z},${p.yaw},${p.pitch},${p.onGround}`
-        if (k !== last) {
-          last = k
-          const x = Buffer.allocUnsafe(33)
-          x.writeDoubleBE(p.x, 0)
-          x.writeDoubleBE(p.y, 8)
-          x.writeDoubleBE(p.z, 16)
-          x.writeFloatBE(p.yaw, 24)
-          x.writeFloatBE(p.pitch, 28)
-          x[32] = p.onGround ? 1 : 0
-          send(T.POSE, x)
-        }
+        a.sendPose(false)
         const t = b.targetDigBlock
         const dk = t ? `${t.position.x},${t.position.y},${t.position.z}` : null
         if (dk !== digKey) {
@@ -446,6 +449,7 @@ module.exports = function start(initialBot, { port = Number(process.env.BOT_SPEC
       queue = []
       live = true
       stamped = 0 // the next live packet says what time it is
+      a.sendPose(true)
       a.sendEquip(true)
       a.sendInv(true)
       a.sendStatus()

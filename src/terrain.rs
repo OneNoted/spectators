@@ -389,7 +389,7 @@ impl Terrain {
             // patches so the first new change can't erase updates from another tap.
             if let Some(store) = d.store.as_ref().filter(|_| replaying) {
                 if store.seen(x, z).ok().flatten().is_some_and(|t| t >= seconds(seen)) {
-                    if let Ok(Some(old)) = store.get(x, z) {
+                    if let Some(old) = store.get(x, z).ok().flatten().filter(|c| c.format == PROTOCOL as u16) {
                         c.frame = old.base;
                         // The disk format dates a snapshot to the second. Prefer it to a
                         // replay from that same second when the order is unknowable.

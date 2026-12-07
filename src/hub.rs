@@ -384,6 +384,9 @@ impl Feed {
         let mut w = self.world.state();
         let health_changed = w.status.as_ref().is_none_or(|o| (o.health * 2.0).round() != (s.health * 2.0).round());
         let health = s.health;
+        // Older taps only resend POSE after movement. Their status still locates a
+        // stationary subject when the spectator server reconnects.
+        w.pose.get_or_insert_with(|| Pose { x: s.x, y: s.y, z: s.z, ..Default::default() });
         w.status = Some(s);
         if !w.ready {
             return;
