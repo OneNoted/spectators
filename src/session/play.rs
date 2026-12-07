@@ -31,6 +31,23 @@ pub(super) enum Place {
     World,
 }
 
+/// Which protocol state the connection is in. The client switches decoders at the terminal packet
+/// itself (`start_configuration`, `finish_configuration`), not when its answer reaches us: whatever
+/// follows a terminal packet is read in the new state. So from a terminal packet until its answer
+/// nothing else is written, and the answer is the only packet we act on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Link {
+    /// The client reads configuration packets; the registries are on their way.
+    Configuring,
+    /// `finish_configuration` is out: the client reads play packets from here on, and answers with
+    /// its own `finish_configuration`.
+    Finishing,
+    Play,
+    /// `start_configuration` is out: the client reads configuration packets from here on, and
+    /// answers with `configuration_acknowledged`.
+    Leaving,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Camera {
     Me,
@@ -65,13 +82,11 @@ pub(crate) struct Session {
     pub(super) who: Identity,
     pub(super) standing: Standing,
     out: FrameWriter,
-    playing: bool,
+    link: Link,
     pub(super) place: Place,
     pub(super) view: Option<View>,
     pub(super) pose: Pose,
     teleport_id: i32,
-    awaiting_config_ack: bool,
-    awaiting_finish: bool,
     target_generation: Option<u64>,
     /// Chose the island over the world (/lobby): don't warp them back on our own.
     pub(super) lingering: bool,
@@ -116,13 +131,11 @@ impl Session {
             who,
             standing,
             out,
-            playing: false,
+            link: Link::Configuring,
             place: Place::Nowhere,
             view: None,
             pose: lobby::SPAWN,
             teleport_id: 10,
-            awaiting_config_ack: false,
-            awaiting_finish: false,
             target_generation: None,
             warp_at: None,
             registries: Registries::default(),
@@ -135,12 +148,18 @@ impl Session {
         }
     }
 
+    /// Send a play packet. While the client is switching states it is dropped: read as a
+    /// configuration packet it would end the connection, and whatever it described is rebuilt by
+    /// the scene that follows the switch.
     pub(super) async fn send(&mut self, p: &Packet) -> Result<()> {
-        Ok(self.out.send(p).await?)
+        if self.link == Link::Play {
+            self.out.send(p).await?;
+        }
+        Ok(())
     }
     pub(super) async fn send_all(&mut self, ps: &[Pkt]) -> Result<()> {
         for p in ps {
-            self.out.send(p).await?;
+            self.send(p).await?;
         }
         Ok(())
     }
@@ -152,9 +171,22 @@ impl Session {
         self.send(&pk::action_bar(&t)).await
     }
     async fn kick(&mut self, why: Text) -> Result<()> {
-        let p = if self.playing { pk::disconnect(&why) } else { pk::disconnect_config(&why) };
-        self.send(&p).await?;
+        self.close_bundle().await?;
+        // in the state the client reads it in, which a terminal packet has already changed
+        let p = match self.link {
+            Link::Play | Link::Finishing => pk::disconnect(&why),
+            Link::Configuring | Link::Leaving => pk::disconnect_config(&why),
+        };
+        self.out.send(&p).await?;
         self.out.flush().await?;
+        Ok(())
+    }
+    /// The feed may be halfway through a bundle. The client holds a bundle back until it closes,
+    /// and refuses a terminal packet inside one.
+    async fn close_bundle(&mut self) -> Result<()> {
+        if self.view.as_mut().is_some_and(|v| std::mem::take(&mut v.bundle_open)) {
+            self.send(&pk::bundle_delimiter()).await?;
+        }
         Ok(())
     }
     pub(super) fn subject_name(&self) -> String {
@@ -197,7 +229,7 @@ impl Session {
                     Err(broadcast::error::RecvError::Closed) => return Ok(()),
                 },
                 e = self.space_events.recv() => if let Ok(PlayerEvent { from, packet }) = e {
-                    if self.place != Place::Nowhere && self.playing && from != self.sid {
+                    if self.place != Place::Nowhere && from != self.sid {
                         self.on_space_event(packet).await?;
                     }
                 },
@@ -211,8 +243,7 @@ impl Session {
                         anyhow::bail!("timed out");
                     }
                     if ticks.is_multiple_of(40) {
-                        let p = if self.playing { pk::keep_alive(ticks as i64) } else { pk::keep_alive_config(ticks as i64) };
-                        self.send(&p).await?;
+                        self.send(&pk::keep_alive(ticks as i64)).await?;
                     }
                     if self.place == Place::World {
                         self.stream_terrain().await?;
@@ -232,7 +263,7 @@ impl Session {
     /// The client is configuring: send the registries for wherever it's headed.
     pub(super) async fn configure(&mut self) -> Result<()> {
         self.leave_place();
-        self.playing = false;
+        self.link = Link::Configuring;
         let world = {
             let w = self.feed.world.state();
             (w.ready && can_watch(self.standing) && !self.lingering).then(|| (w.config.clone(), w.generation))
@@ -248,28 +279,26 @@ impl Session {
         self.registries = Registries::parse(&config);
         self.target_generation = generation;
         for p in config.iter().filter(|p| p.id() != C::FINISH_CONFIGURATION) {
-            self.send(p).await?;
+            self.out.send(p).await?;
         }
-        self.send(&pk::finish_configuration()).await?;
-        self.awaiting_finish = true;
+        self.out.send(&pk::finish_configuration()).await?;
+        self.link = Link::Finishing;
         Ok(())
     }
     /// Leave the current world by reconfiguring the client.
     pub(super) async fn warp(&mut self) -> Result<()> {
-        if !self.playing || self.awaiting_config_ack {
+        if self.link != Link::Play {
             return Ok(());
         }
         self.warp_at = None;
-        if let Some(view) = &self.view {
-            if view.bundle_open {
-                self.send(&pk::bundle_delimiter()).await?;
-            }
+        if self.view.is_some() {
+            self.close_bundle().await?;
             self.send(&pk::set_camera(self.who.entity_id)).await?;
             self.send(&pk::boss_remove(BOSS_BAR)).await?;
         }
         self.leave_place();
         self.send(&pk::start_configuration()).await?;
-        self.awaiting_config_ack = true;
+        self.link = Link::Leaving;
         Ok(())
     }
     fn leave_place(&mut self) {
@@ -284,8 +313,7 @@ impl Session {
         self.crouching = false;
     }
     async fn configured(&mut self) -> Result<()> {
-        self.playing = true;
-        self.awaiting_finish = false;
+        self.link = Link::Play;
         if let Some(generation) = self.target_generation.take() {
             if self.enter_world(generation).await? {
                 return Ok(());
@@ -693,7 +721,7 @@ impl Session {
     /// Returns false when the session should end.
     async fn on_notice(&mut self, n: Notice) -> Result<bool> {
         match n {
-            Notice::Chat(packet) if self.playing && can_watch(self.standing) => self.send(&packet).await?,
+            Notice::Chat(packet) if can_watch(self.standing) => self.send(&packet).await?,
             Notice::WorldReady(_) | Notice::WorldGone(_)
                 if self.hub.feeds.len() > 1 && self.place == Place::Lobby && can_watch(self.standing) =>
             {
@@ -721,7 +749,7 @@ impl Session {
                 self.say(Text::new(format!("{name} went offline. Returning to the lobby.")).color("gray")).await?;
                 self.warp().await?;
             }
-            Notice::AccessRequest { name } if self.standing == Standing::Admin && self.playing => {
+            Notice::AccessRequest { name } if self.standing == Standing::Admin => {
                 let prompt = super::commands::access_prompt(&name);
                 self.say(prompt).await?;
                 self.send(&self.pose.sound(sound::ORB_PICKUP, 0.6, 1.4)).await?;
@@ -736,8 +764,8 @@ impl Session {
                     self.leave_place();
                 }
                 self.standing = Standing::Approved;
-                if !self.playing || self.awaiting_config_ack {
-                    return Ok(true);
+                if self.link != Link::Play {
+                    return Ok(true); // the scene after the switch is built for the new standing
                 }
                 let cmds = self.command_tree(self.place);
                 self.send_all(&[
@@ -752,7 +780,7 @@ impl Session {
                     self.warp_at = Some(Instant::now() + Duration::from_millis(1500));
                 }
             }
-            Notice::Decision { name, approved } if self.standing == Standing::Admin && self.playing => {
+            Notice::Decision { name, approved } if self.standing == Standing::Admin => {
                 let verb = if approved { "is in" } else { "was turned away" };
                 self.say(Text::empty().then(Text::new(name).color("white")).then(Text::new(format!(" {verb}")).color("gray"))).await?;
             }
@@ -769,20 +797,14 @@ impl Session {
     async fn on_client(&mut self, packet: Bytes) -> Result<bool> {
         let Some((id, body)) = split_id(&packet) else { return Ok(true) };
         let mut r = Reader::new(body);
-        if !self.playing {
-            if id == SC::FINISH_CONFIGURATION && self.awaiting_finish {
-                self.configured().await?;
-            }
-            return Ok(true);
-        }
-        if self.awaiting_config_ack && id != SP::CONFIGURATION_ACKNOWLEDGED {
-            return Ok(true);
+        match self.link {
+            Link::Play => {}
+            Link::Finishing if id == SC::FINISH_CONFIGURATION => return self.configured().await.map(|()| true),
+            Link::Leaving if id == SP::CONFIGURATION_ACKNOWLEDGED => return self.configure().await.map(|()| true),
+            // mid-switch, the client is still sending packets of the state it is leaving
+            Link::Configuring | Link::Finishing | Link::Leaving => return Ok(true),
         }
         match id {
-            SP::CONFIGURATION_ACKNOWLEDGED if self.awaiting_config_ack => {
-                self.awaiting_config_ack = false;
-                self.configure().await?;
-            }
             SP::CHAT_COMMAND | SP::CHAT_COMMAND_SIGNED => {
                 let cmd = r.string().unwrap_or_default();
                 self.command(cmd.trim()).await?;
@@ -864,7 +886,7 @@ impl Session {
 
     fn chat(&mut self, msg: String) {
         let msg: String = msg.chars().filter(|c| !c.is_control()).take(256).collect();
-        if msg.trim().is_empty() || !self.playing {
+        if msg.trim().is_empty() {
             return;
         }
         let now = Instant::now();
@@ -949,9 +971,6 @@ impl Session {
 
     /// The quiet action-bar line for what you're doing.
     async fn refresh_hint(&mut self) -> Result<()> {
-        if !self.playing {
-            return Ok(());
-        }
         let line = match (self.place, &self.view) {
             (Place::Lobby, _) if self.standing == Standing::Pending => Some(Text::new("waiting for someone to let you in").color("gray")),
             (Place::World, Some(v)) => match v.camera {

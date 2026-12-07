@@ -87,7 +87,6 @@ pub fn finish_configuration() -> Pkt {
 pub fn disconnect_config(t: &Text) -> Pkt {
     text_packet(config::DISCONNECT, t)
 }
-fixed_packet!(keep_alive_config(id: i64) = config::KEEP_ALIVE; put_i64(id));
 
 // ------------------------------------------------------------------ connection & world
 
@@ -617,7 +616,6 @@ mod golden {
         assert_eq!(h(&set_time_frozen(0, 0)), "73000000000000000000");
         assert_eq!(h(&player_info_remove(&[U])), "4601ac8d728b55314063baa55a2c16249f08");
         assert_eq!(h(&finish_configuration()), "03");
-        assert_eq!(h(&keep_alive_config(5)), "040000000000000005");
     }
 
     #[test]

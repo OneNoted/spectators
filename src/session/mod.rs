@@ -3,6 +3,8 @@
 
 mod commands;
 mod play;
+#[cfg(test)]
+mod tests;
 
 use crate::access::Standing;
 use crate::hub::Hub;
