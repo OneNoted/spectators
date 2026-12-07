@@ -180,6 +180,25 @@ fn synced_position(r: &mut Reader) -> Option<(i32, [f64; 3])> {
     }
 }
 
+/// How far an entity move (26.3) takes the entity, in blocks. After the entity comes a number
+/// whose lowest bit says whether it is on the ground and whose other bits count timed steps. With
+/// no steps the move is one delta; with steps, each has the ticks it takes and a delta from the
+/// step before it. Deltas are in 1/4096ths of a block.
+fn moved_by(r: &mut Reader) -> Option<(i32, [f64; 3])> {
+    let entity = r.varint().ok()?;
+    let steps = (r.varint().ok()? as u32) >> 1;
+    let mut moved = [0.0; 3];
+    for _ in 0..steps.clamp(1, 64) {
+        if steps > 0 {
+            r.varint().ok()?; // the ticks this step takes
+        }
+        for axis in &mut moved {
+            *axis += f64::from(r.u16().ok()? as i16) / 4096.0;
+        }
+    }
+    Some((entity, moved))
+}
+
 /// An entity the subject sees right now, for the map.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sighting {
@@ -486,12 +505,10 @@ impl World {
                 Live::Forward(p)
             }
             P::MOVE_ENTITY_POS | P::MOVE_ENTITY_POS_ROT => {
-                // a step, in 1/4096ths of a block
-                let step = (r.varint(), r.u16(), r.u16(), r.u16());
-                if let (Ok(id), Ok(dx), Ok(dy), Ok(dz)) = step {
+                if let Some((id, moved)) = moved_by(&mut r) {
                     if let Some(e) = self.entities.get_mut(&id) {
-                        for (at, d) in e.at.iter_mut().zip([dx, dy, dz]) {
-                            *at += f64::from(d as i16) / 4096.0;
+                        for (at, d) in e.at.iter_mut().zip(moved) {
+                            *at += d;
                         }
                     }
                 }
@@ -870,12 +887,25 @@ mod tests {
         let mut w = world();
         w.apply_play(pk::add_entity(7, 70, entity_type::PLAYER, 10.0, 64.0, -4.0, 0.0, 0.0));
         w.apply_play(pk::add_entity(8, 80, entity_type::ITEM_DISPLAY, 0.0, 70.0, 0.0, 0.0, 0.0));
+        // a move in one go: on the ground (bit 0), no steps
         let mut step = packet(P::MOVE_ENTITY_POS);
         step.put_varint(7);
+        step.put_varint(1);
         [6144, 0, -1024].into_iter().for_each(|d| step.put_i16(d)); // in 1/4096ths: +1.5, 0, -0.25
-        step.put_bool(true);
         w.apply_play(Packet::new(step.freeze()));
         assert_eq!(at(&w, 70), Some([11.5, 64.0, -4.25]));
+        // a move in two timed steps, each from where the one before ends, with a rotation after
+        let mut steps = packet(P::MOVE_ENTITY_POS_ROT);
+        steps.put_varint(7);
+        steps.put_varint(2 << 1);
+        for (ticks, delta) in [(1, [4096, 2048, 0]), (2, [-2048, 0, 1024])] {
+            steps.put_varint(ticks);
+            delta.into_iter().for_each(|d| steps.put_i16(d));
+        }
+        steps.put_slice(&[64, 0]);
+        w.apply_play(Packet::new(steps.freeze()));
+        assert_eq!(at(&w, 70), Some([12.0, 64.5, -4.0]));
+        w.apply_play(pk::teleport_entity(7, 11.5, 64.0, -4.25, 0.0, 0.0, true));
         w.apply_play(pk::teleport_entity(8, 100.0, 65.0, 200.0, 0.0, 0.0, true));
         assert_eq!(at(&w, 80), Some([100.0, 65.0, 200.0]));
 
