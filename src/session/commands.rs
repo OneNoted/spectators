@@ -21,6 +21,7 @@ enum Access {
 #[derive(Clone, Copy, PartialEq)]
 enum Arg {
     None,
+    Feed,
     PendingPlayer,
     ApprovedPlayer,
     OnlinePlayer,
@@ -67,6 +68,7 @@ const COMMANDS: &[Entry] = &[
         .toggle_sidebar()
         .await),
     command!(["menu", "help"], Everyone, None, "Show available commands.", None, |s, _| s.show_menu().await),
+    command!(["watch"], Everyone, Feed, "List feeds or choose one to watch.", None, |s, name| s.watch(name).await),
     command!(["lobby"], InWorld, None, "Hang out on the island; /world brings you back.", None, |s, _| {
         s.lingering = true;
         s.warp().await
@@ -108,7 +110,15 @@ impl Entry {
         COMMANDS.iter().find(|e| e.available(standing) && e.names.iter().any(|n| n.eq_ignore_ascii_case(name)))
     }
     fn usage(&self) -> String {
-        format!("/{}{}", self.names[0], if self.arg == Arg::None { "" } else { " <player>" })
+        format!(
+            "/{}{}",
+            self.names[0],
+            match self.arg {
+                Arg::None => "",
+                Arg::Feed => " [feed]",
+                _ => " <player>",
+            }
+        )
     }
 }
 
@@ -179,12 +189,22 @@ impl Session {
         let commands = COMMANDS
             .iter()
             .filter(|e| e.offered(self.standing, place))
-            .flat_map(|e| e.names.iter().map(|name| Command { name, player_arg: e.arg != Arg::None }))
+            .flat_map(|e| {
+                e.names.iter().map(|name| Command {
+                    name,
+                    argument: match e.arg {
+                        Arg::None => None,
+                        Arg::Feed => Some("feed"),
+                        _ => Some("player"),
+                    },
+                    executable: matches!(e.arg, Arg::None | Arg::Feed),
+                })
+            })
             .collect::<Vec<_>>();
         pk::commands(&commands)
     }
     async fn show_menu(&mut self) -> Result<()> {
-        let mut line = menu(&self.subject_name(), self.hub.subject_uuid().unwrap_or(0), self.standing, self.place);
+        let mut line = menu(&self.subject_name(), self.feed.subject_uuid().unwrap_or(0), self.standing, self.place);
         for e in COMMANDS.iter().filter(|e| e.button.is_none() && e.offered(self.standing, self.place)) {
             line.push(Text::new(format!("\n{}  ", e.usage())).color("aqua"));
             line.push(Text::new(e.help).color("gray"));
@@ -208,7 +228,7 @@ impl Session {
             _ => {}
         }
         let arg = words.next().unwrap_or("");
-        if e.arg != Arg::None && arg.is_empty() {
+        if !matches!(e.arg, Arg::None | Arg::Feed) && arg.is_empty() {
             return self.say(Text::new(e.usage()).color("gray")).await;
         }
         (e.run)(self, arg).await
@@ -241,6 +261,7 @@ impl Session {
             Arg::PendingPlayer => self.hub.pending(),
             Arg::ApprovedPlayer => self.hub.access.approved().into_iter().map(|a| a.name).collect(),
             Arg::OnlinePlayer => self.hub.watching(),
+            Arg::Feed => self.hub.feeds.iter().map(|f| f.label()).collect(),
             Arg::None => return Ok(()),
         };
         let prefix = partial.to_lowercase();
@@ -249,19 +270,58 @@ impl Session {
         self.send(&pk::command_suggestions(id, start as i32, partial.len() as i32, &matches)).await
     }
 
+    pub(super) fn picker(&self) -> Text {
+        let mut line = Text::new("Choose a feed").color("white");
+        for feed in &self.hub.feeds {
+            let name = feed.label();
+            let entry = if feed.world_ready() {
+                Text::new(format!("\n{name}  ·  live")).color("green").on_click(&format!("/watch {name}"))
+            } else {
+                Text::new(format!("\n{name}  ·  offline")).color("gray")
+            };
+            line.push(entry);
+        }
+        line
+    }
+
+    async fn watch(&mut self, name: &str) -> Result<()> {
+        if self.standing == Standing::Pending {
+            return self.say(Text::new("Someone has to let you in first.").color("gray")).await;
+        }
+        let Some(feed) = self.hub.feeds.iter().find(|f| f.label().eq_ignore_ascii_case(name)).cloned() else {
+            return self.say(self.picker()).await;
+        };
+        if !feed.world_ready() {
+            return self.say(Text::new(format!("{} is offline.", feed.label())).color("gray")).await;
+        }
+        if self.place == Place::World && self.feed.id == feed.id {
+            return Ok(());
+        }
+        self.warp().await?; // leave the old feed's watcher space before changing the selection
+        self.feed = feed;
+        self.lingering = false;
+        Ok(())
+    }
+
     /// `/world`, the portal, or the back button: leave the island for the subject's world.
     pub(super) async fn leave_lobby(&mut self) -> Result<()> {
         if self.standing == Standing::Pending {
             return self.say(Text::new("Someone has to let you in first.").color("gray")).await;
         }
-        if !self.hub.world_ready() {
+        if self.hub.feeds.len() > 1 {
+            return self.say(self.picker()).await;
+        }
+        if !self.feed.world_ready() {
             return self.offline_note().await;
         }
         self.lingering = false;
         self.warp().await
     }
     async fn not_in_world(&mut self) -> Result<()> {
-        if self.standing != Standing::Pending && self.hub.world_ready() {
+        if self.hub.feeds.len() > 1 && self.standing != Standing::Pending {
+            return self.say(self.picker()).await;
+        }
+        if self.standing != Standing::Pending && self.feed.world_ready() {
             let line = Text::empty().then(Text::new("You're on the island.  ").color("gray")).then(back_button(&self.subject_name()));
             return self.say(line).await;
         }
@@ -289,7 +349,7 @@ impl Session {
     /// Status lines with icons: vitals, position, dimension, held item, ping.
     pub(super) fn sidebar_packets(&self, create: bool) -> Vec<Pkt> {
         let (subject, status) = {
-            let w = self.hub.world.state();
+            let w = self.feed.world.state();
             (w.subject.clone(), w.status.clone())
         };
         let mut out = Vec::new();

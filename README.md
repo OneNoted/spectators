@@ -56,7 +56,7 @@ Open **http://127.0.0.1:25568** while the server runs.
 - **Places.** Structures are recognised from what's in the stored chunks: villages by their bells, libraries by their bookshelves, spawners with their mob, strongholds, trial chambers, ancient cities, portals, geodes, bases and more. Click one to fly the view there or copy its coordinates. The rules are two small text files, [`poi.txt`](crates/atlas/data/poi.txt) and [`structures.txt`](crates/atlas/data/structures.txt).
 - **Pins.** Right-click (or press and hold) to drop a named banner. Pins are saved by the server and shared by everyone who opens the map.
 - **Explore.** Most structures generate on a grid: one candidate per cell, in a fixed corner of it (villages: one per 34×34 chunks, inside the first 26×26). The Explore tab draws that grid, shows how much of each cell's candidate area has been seen, and lists the nearest cells still worth a visit. Put the world seed in `[map] seed` and each cell shows the exact chunk instead.
-- **The player**, live, as an arrow. Tick *Follow the player* to keep them centred.
+- **Feed positions.** Each feed has a named arrow in its current world and dimension. An offline feed stays at its last known position. Use the world and dimension selectors to explore other maps.
 - **Links and embedding.** The address bar always holds the current view (`#dimension/x/z/zoom`). Add `?pin=x,z,Label` to point at a spot, or `?embed` for a bare map to put in an iframe; *Copy embed code* writes the tag for you.
 
 The map listens on loopback. Whoever can reach it can see the whole stored world, so think before exposing it. It only answers requests addressed to `localhost`, a loopback address or its own `listen` address; if you serve it under another name (a tunnel, a reverse proxy), list that name in `[map] allowed_hosts`. Pins can be edited from the same computer; set `[map] edit_token` to allow it from elsewhere.
@@ -90,6 +90,30 @@ A terrain cache from an earlier version (`data/terrain`) is moved into the archi
 | A mineflayer bot | Load [`feeders/mineflayer.js`](feeders/mineflayer.js) in the bot: `require('./feeders/mineflayer.js')(bot, { port: 25567 })`. It needs the raw packet recorder from the bundled bot's `bot.js` (`globalThis.rawLog`, records of `{ state, name, buf, t }`), because the camera replays everything since login. |
 | The bundled bot | `mise run bot:setup`, then `mise run bot:start`. It loads the tap by itself. See [bot/](bot/README.md). |
 | Anything else | Implement the [feed protocol](#feed-protocol). |
+
+### Watching several feeds
+
+Replace the single `[feed]` table with one `[[feeds]]` per tap:
+
+```toml
+[[feeds]]
+name = "bot-a"
+addr = "127.0.0.1:25567"
+world = "survival"
+
+[[feeds]]
+name = "bot-b"
+addr = "127.0.0.1:25569"
+world = "survival"
+```
+
+Set `BOT_SPECTATOR_PORT` separately in each mineflayer bot, or pass its port to the tap directly. A Fabric feeder uses the listen address in its own config. For control-panel injection, place `[feeds.inject]` beneath the corresponding entry with the same fields as `[feed.inject]`.
+
+With multiple feeds, viewers start on the island. Click a live name in chat, step into the portal to reopen the list, or run `/watch bot-a` from anywhere. Watchers on the same feed see each other's heads. A feed disconnect returns its viewers to the picker.
+
+Use the same `world` for feeds watching the same server and a different value for each independent server. The archive groups observations by this name, the server's seed hash, and dimension. Full chunks replace older bases. Block changes from either feed survive an older base or an older change to the same block. Taps supply observation times, with arrival order breaking ties in memory. An archived snapshot takes precedence over a historical replay from the same second because the disk format stores whole seconds.
+
+To keep an existing archive and its pins, leave `world` unset for feeds joining that world and keep your existing `[archive] world_id` setting. This also preserves a seed-only archive when no ID was configured. If upgrading a pre-archive `data/terrain` cache, list its original feed first.
 
 ## Sharing it
 

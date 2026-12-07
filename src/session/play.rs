@@ -3,7 +3,7 @@
 
 use super::{can_watch, Identity};
 use crate::access::Standing;
-use crate::hub::{Hub, Notice, WorldEvent, BOSS_BAR};
+use crate::hub::{Feed, Hub, Notice, WorldEvent, BOSS_BAR};
 use crate::lobby::{self, island};
 use crate::net::{FrameReader, FrameWriter};
 use crate::protocol::codec::{split_id, Reader};
@@ -43,6 +43,7 @@ pub(super) struct View {
     pub subject: Subject,
     events: broadcast::Receiver<WorldEvent>,
     skip_bundle: bool,
+    bundle_open: bool,
     pub camera: Camera,
     loaded: HashSet<(i32, i32)>,
     center: Option<(i32, i32)>,
@@ -59,6 +60,7 @@ pub(super) struct View {
 
 pub(crate) struct Session {
     pub(super) hub: Arc<Hub>,
+    pub(super) feed: Arc<Feed>,
     pub(super) sid: u64,
     pub(super) who: Identity,
     pub(super) standing: Standing,
@@ -70,7 +72,7 @@ pub(crate) struct Session {
     teleport_id: i32,
     awaiting_config_ack: bool,
     awaiting_finish: bool,
-    to_world: bool,
+    target_generation: Option<u64>,
     /// Chose the island over the world (/lobby): don't warp them back on our own.
     pub(super) lingering: bool,
     pub(super) warp_at: Option<Instant>,
@@ -107,6 +109,8 @@ impl Session {
             space_events: hub.lobby.events.subscribe(),
             shown_at: None,
             chat_times: Default::default(),
+            feed: hub.feeds[0].clone(),
+            lingering: hub.feeds.len() > 1,
             hub,
             sid,
             who,
@@ -119,8 +123,7 @@ impl Session {
             teleport_id: 10,
             awaiting_config_ack: false,
             awaiting_finish: false,
-            to_world: false,
-            lingering: false,
+            target_generation: None,
             warp_at: None,
             registries: Registries::default(),
             inventory_open: false,
@@ -155,7 +158,7 @@ impl Session {
         Ok(())
     }
     pub(super) fn subject_name(&self) -> String {
-        self.view.as_ref().map_or_else(|| self.hub.subject_name(), |v| v.subject.username.clone())
+        self.view.as_ref().map_or_else(|| self.feed.subject_name(), |v| v.subject.username.clone())
     }
 
     pub async fn run(mut self, mut rd: FrameReader) -> Result<()> {
@@ -231,19 +234,19 @@ impl Session {
         self.leave_place();
         self.playing = false;
         let world = {
-            let w = self.hub.world.state();
-            (w.ready && can_watch(self.standing) && !self.lingering).then(|| w.config.clone())
+            let w = self.feed.world.state();
+            (w.ready && can_watch(self.standing) && !self.lingering).then(|| (w.config.clone(), w.generation))
         };
         let saved = || self.hub.saved.lock().unwrap().as_ref().map(|s| s.config.iter().cloned().map(Packet::new).collect::<Vec<_>>());
-        let (config, to_world) = match world {
-            Some(c) => (c, true),
-            None => (saved().unwrap_or_default(), false),
+        let (config, generation) = match world {
+            Some((c, generation)) => (c, Some(generation)),
+            None => (saved().unwrap_or_default(), None),
         };
         if config.is_empty() {
             return self.kick(Text::new("There's nothing to watch yet: the cam hasn't seen a world so far.").color("yellow")).await;
         }
         self.registries = Registries::parse(&config);
-        self.to_world = to_world;
+        self.target_generation = generation;
         for p in config.iter().filter(|p| p.id() != C::FINISH_CONFIGURATION) {
             self.send(p).await?;
         }
@@ -255,6 +258,14 @@ impl Session {
     pub(super) async fn warp(&mut self) -> Result<()> {
         if !self.playing || self.awaiting_config_ack {
             return Ok(());
+        }
+        self.warp_at = None;
+        if let Some(view) = &self.view {
+            if view.bundle_open {
+                self.send(&pk::bundle_delimiter()).await?;
+            }
+            self.send(&pk::set_camera(self.who.entity_id)).await?;
+            self.send(&pk::boss_remove(BOSS_BAR)).await?;
         }
         self.leave_place();
         self.send(&pk::start_configuration()).await?;
@@ -269,28 +280,33 @@ impl Session {
         self.shown_at = None;
         self.view = None;
         self.inventory_open = false;
+        self.hint.clear();
         self.crouching = false;
     }
     async fn configured(&mut self) -> Result<()> {
         self.playing = true;
         self.awaiting_finish = false;
-        if self.to_world && self.enter_world().await? {
-            return Ok(());
+        if let Some(generation) = self.target_generation.take() {
+            if self.enter_world(generation).await? {
+                return Ok(());
+            }
+            self.lingering = self.hub.feeds.len() > 1;
         }
         self.enter_lobby().await
     }
 
-    async fn enter_world(&mut self) -> Result<bool> {
-        let Some(join) = self.hub.join_world(self.who.clone()).await else { return Ok(false) };
+    async fn enter_world(&mut self, generation: u64) -> Result<bool> {
+        let Some(join) = self.feed.join_world(self.who.clone(), generation).await else { return Ok(false) };
         let started = Instant::now();
         let n = join.snapshot.len();
         self.send_all(&join.snapshot).await?;
-        let pose = self.hub.world.state().pose.unwrap_or_default();
+        let pose = self.feed.world.state().pose.unwrap_or_default();
         self.pose = pose.behind();
         self.view = Some(View {
             subject: join.subject,
             events: join.events,
             skip_bundle: join.in_bundle,
+            bundle_open: false,
             camera: Camera::Me,
             loaded: HashSet::new(),
             center: None,
@@ -306,7 +322,7 @@ impl Session {
             let lines = self.sidebar_packets(true);
             self.send_all(&lines).await?;
         }
-        let (others, events) = self.hub.watchers.enter(self.sid, &self.who, self.pose);
+        let (others, events) = self.feed.watchers.enter(self.sid, &self.who, self.pose);
         self.space_events = events;
         self.send_all(&others).await?;
         self.stream_terrain().await?;
@@ -318,7 +334,7 @@ impl Session {
     /// lets you in) the waiting room.
     fn space(&self) -> Option<&PlayerSpace> {
         match self.place {
-            Place::World => Some(&self.hub.watchers),
+            Place::World => Some(&self.feed.watchers),
             Place::Lobby if can_watch(self.standing) => Some(&self.hub.lobby),
             Place::Lobby => Some(&self.hub.waiting),
             Place::Nowhere => None,
@@ -346,7 +362,7 @@ impl Session {
         if self.view.as_ref().is_none_or(|v| v.camera != Camera::Subject) {
             return;
         }
-        let Some(at) = self.hub.world.state().pose.map(|p| p.behind()) else { return };
+        let Some(at) = self.feed.world.state().pose.map(|p| p.behind()) else { return };
         let moved = self
             .shown_at
             .is_none_or(|s| (s.x - at.x).abs() + (s.y - at.y).abs() + (s.z - at.z).abs() > 0.05 || (s.yaw - at.yaw).abs() > 2.0);
@@ -357,8 +373,9 @@ impl Session {
     }
 
     async fn enter_lobby(&mut self) -> Result<()> {
+        self.lingering |= self.hub.feeds.len() > 1;
         let commands = self.command_tree(Place::Lobby);
-        let back = self.lingering && self.hub.world_ready();
+        let back = self.hub.feeds.len() == 1 && self.lingering && self.feed.world_ready();
         let Some(scene) = lobby::scene(&self.hub, &self.who, &self.registries, commands, back) else {
             return self.kick(Text::new("The lobby isn't available right now.").color("yellow")).await;
         };
@@ -369,7 +386,7 @@ impl Session {
         let (others, events) = space.enter(self.sid, &self.who, self.pose);
         self.space_events = events;
         self.send_all(&others).await?;
-        let subject = self.hub.subject_name();
+        let subject = self.feed.subject_name();
         let line = match self.standing {
             Standing::Pending => {
                 self.hub.request_access(&self.who.name);
@@ -377,10 +394,11 @@ impl Session {
                     .then(Text::new("Hi! ").color("white"))
                     .then(Text::new("Someone needs to let you in. Hang out until then.").color("gray"))
             }
+            _ if self.hub.feeds.len() > 1 => self.picker(),
             _ if back => {
                 Text::empty().then(Text::new("Stay as long as you like.  ").color("gray")).then(super::commands::back_button(&subject))
             }
-            _ if self.hub.world_ready() => Text::new("Warping you in…").color("gray"),
+            _ if self.feed.world_ready() => Text::new("Warping you in…").color("gray"),
             _ => Text::empty()
                 .then(Text::new(subject).color("white"))
                 .then(Text::new(" is offline. You'll join them as soon as they're back.").color("gray")),
@@ -389,7 +407,7 @@ impl Session {
         if self.standing == Standing::Admin {
             self.show_pending().await?;
         }
-        if can_watch(self.standing) && self.hub.world_ready() && !self.lingering {
+        if can_watch(self.standing) && self.feed.world_ready() && !self.lingering {
             self.warp_at = Some(Instant::now() + Duration::from_millis(800));
         }
         Ok(())
@@ -397,10 +415,15 @@ impl Session {
 
     /// Walking into the portal: off to the subject, if they're around and you're allowed.
     async fn enter_portal(&mut self) -> Result<()> {
+        if self.hub.feeds.len() > 1 && can_watch(self.standing) {
+            self.go_to(lobby::SPAWN).await?;
+            self.input(Input::Move(lobby::SPAWN));
+            return self.say(self.picker()).await;
+        }
         let why = if self.standing == Standing::Pending {
             Some(Text::new("someone has to let you in first").color("gray"))
-        } else if !self.hub.world_ready() {
-            Some(Text::new(format!("{} is offline", self.hub.subject_name())).color("gray"))
+        } else if !self.feed.world_ready() {
+            Some(Text::new(format!("{} is offline", self.feed.subject_name())).color("gray"))
         } else {
             None
         };
@@ -426,8 +449,8 @@ impl Session {
 
     fn world_welcome(&self) -> Vec<Pkt> {
         let (name, uuid, status) = {
-            let w = self.hub.world.state();
-            let s = w.subject.clone().expect("world view implies a subject");
+            let w = self.feed.world.state();
+            let s = self.view.as_ref().expect("entering world").subject.clone();
             (s.username, s.uuid, w.status.clone().unwrap_or_default())
         };
         let (progress, color) = health_bar(status.health);
@@ -452,7 +475,7 @@ impl Session {
     fn viewer_chunk(&self) -> (i32, i32) {
         match self.view.as_ref().map(|v| v.camera) {
             Some(Camera::Me) | None => self.pose.chunk(),
-            Some(_) => self.hub.world.state().pose.map_or(self.pose.chunk(), |p| p.chunk()),
+            Some(_) => self.feed.world.state().pose.map_or(self.pose.chunk(), |p| p.chunk()),
         }
     }
 
@@ -479,7 +502,7 @@ impl Session {
             });
         }
         let (frames, ready, store) = {
-            let mut world = self.hub.world.state();
+            let mut world = self.feed.world.state();
             let World { terrain, dimension, .. } = &mut *world;
             let frames = terrain.live_near(dimension, center, radius, &mut view.loaded, CHUNKS_PER_TICK);
             let settled = frames.is_empty() && view.last_frame.is_none_or(|t| t.elapsed() >= SETTLE);
@@ -522,7 +545,7 @@ impl Session {
             view.stored_pending = more;
             // Live wins: skip whatever the subject loaded in the meantime (those arrive as live chunks).
             let stored: Vec<_> = {
-                let mut world = self.hub.world.state();
+                let mut world = self.feed.world.state();
                 let World { terrain, dimension: now, .. } = &mut *world;
                 if *now == dimension {
                     stored.into_iter().filter(|c| !terrain.is_live(now, c.pos.0, c.pos.1)).collect()
@@ -566,9 +589,9 @@ impl Session {
             return Ok(());
         }
         let chunk = {
-            let mut w = self.hub.world.state();
+            let mut w = self.feed.world.state();
             let World { terrain, dimension, .. } = &mut *w;
-            terrain.get(dimension, x, z).map(|c| (c.frame.clone(), c.patches()))
+            terrain.get(dimension, x, z)
         };
         match chunk {
             Some((frame, patches)) => {
@@ -598,6 +621,9 @@ impl Session {
                 if view.skip_bundle {
                     view.skip_bundle = p.id() != P::BUNDLE_DELIMITER;
                     return Ok(());
+                }
+                if p.id() == P::BUNDLE_DELIMITER {
+                    view.bundle_open = !view.bundle_open;
                 }
                 let lost_camera = matches!(view.camera, Camera::Entity(e) if p.id() == P::REMOVE_ENTITIES && removes(&p, e));
                 self.send(&p).await?;
@@ -632,7 +658,7 @@ impl Session {
                 if let Some(v) = self.view.as_mut().filter(|_| dimension_changed) {
                     v.camera = Camera::Me;
                     // the client dropped every entity, the other watchers too
-                    let others = self.hub.watchers.others(self.sid);
+                    let others = self.feed.watchers.others(self.sid);
                     self.send_all(&others).await?;
                 }
             }
@@ -668,8 +694,13 @@ impl Session {
     async fn on_notice(&mut self, n: Notice) -> Result<bool> {
         match n {
             Notice::Chat(packet) if self.playing && can_watch(self.standing) => self.send(&packet).await?,
-            Notice::WorldReady if self.place == Place::Lobby && can_watch(self.standing) => {
-                let name = self.hub.subject_name();
+            Notice::WorldReady(_) | Notice::WorldGone(_)
+                if self.hub.feeds.len() > 1 && self.place == Place::Lobby && can_watch(self.standing) =>
+            {
+                self.say(self.picker()).await?;
+            }
+            Notice::WorldReady(id) if id == self.feed.id && self.place == Place::Lobby && can_watch(self.standing) => {
+                let name = self.feed.subject_name();
                 self.send_all(&[
                     pk::titles_animation(5, 30, 10),
                     pk::title(&Text::new(name).color("white")),
@@ -678,24 +709,17 @@ impl Session {
                 ])
                 .await?;
                 if self.lingering {
-                    let back = super::commands::back_button(&self.hub.subject_name());
+                    let back = super::commands::back_button(&self.feed.subject_name());
                     self.say(back).await?;
                 } else {
                     self.warp_at = Some(Instant::now() + Duration::from_millis(1600));
                 }
             }
-            Notice::WorldGone if self.place == Place::World => {
+            Notice::WorldGone(id) if id == self.feed.id && self.place == Place::World => {
                 let name = self.subject_name();
-                self.view = None;
-                self.send_all(&[
-                    pk::set_camera(self.who.entity_id),
-                    pk::titles_animation(5, 30, 10),
-                    pk::title(&Text::new(name).color("white")),
-                    pk::subtitle(&Text::new("went offline").color("gray")),
-                    self.pose.sound(sound::BEACON_DEACTIVATE, 0.7, 1.0),
-                ])
-                .await?;
-                self.warp_at = Some(Instant::now() + Duration::from_millis(1600));
+                self.lingering = self.hub.feeds.len() > 1;
+                self.say(Text::new(format!("{name} went offline. Returning to the lobby.")).color("gray")).await?;
+                self.warp().await?;
             }
             Notice::AccessRequest { name } if self.standing == Standing::Admin && self.playing => {
                 let prompt = super::commands::access_prompt(&name);
@@ -712,6 +736,9 @@ impl Session {
                     self.leave_place();
                 }
                 self.standing = Standing::Approved;
+                if !self.playing || self.awaiting_config_ack {
+                    return Ok(true);
+                }
                 let cmds = self.command_tree(self.place);
                 self.send_all(&[
                     cmds,
@@ -721,7 +748,7 @@ impl Session {
                 ])
                 .await?;
                 self.send(&self.pose.sound(sound::LEVELUP, 0.7, 1.3)).await?;
-                if move_lobby || self.hub.world_ready() {
+                if move_lobby || (!self.lingering && self.feed.world_ready()) {
                     self.warp_at = Some(Instant::now() + Duration::from_millis(1500));
                 }
             }
@@ -746,6 +773,9 @@ impl Session {
             if id == SC::FINISH_CONFIGURATION && self.awaiting_finish {
                 self.configured().await?;
             }
+            return Ok(true);
+        }
+        if self.awaiting_config_ack && id != SP::CONFIGURATION_ACKNOWLEDGED {
             return Ok(true);
         }
         match id {
@@ -864,7 +894,7 @@ impl Session {
         self.send(&pk::player_position(self.teleport_id, p.x, p.y, p.z, p.yaw, p.pitch)).await
     }
     pub(super) async fn go_to_subject(&mut self) -> Result<()> {
-        let pose = self.hub.world.state().pose;
+        let pose = self.feed.world.state().pose;
         if let Some(p) = pose {
             self.go_to(p.behind()).await?;
         }
@@ -889,7 +919,7 @@ impl Session {
         match was {
             Camera::Subject => self.go_to_subject().await?,
             Camera::Entity(e) => {
-                if let Some((p, _)) = self.hub.positions().await.and_then(|s| s.entities.get(&e).copied()) {
+                if let Some((p, _)) = self.feed.positions().await.and_then(|s| s.entities.get(&e).copied()) {
                     self.go_to(Pose { y: p.y + 1.5, pitch: 20.0, ..p }).await?;
                 }
             }
@@ -907,7 +937,7 @@ impl Session {
         if v.subject.uuid == uuid {
             return self.go_to_subject().await;
         }
-        let found = self.hub.positions().await.and_then(|s| s.by_uuid.get(&uuid).and_then(|id| s.entities.get(id)).map(|(p, _)| *p));
+        let found = self.feed.positions().await.and_then(|s| s.by_uuid.get(&uuid).and_then(|id| s.entities.get(id)).map(|(p, _)| *p));
         match found {
             Some(p) => self.go_to(Pose { y: p.y + 1.0, pitch: 10.0, ..p }).await,
             None => {
@@ -935,7 +965,7 @@ impl Session {
                     Some(Text::empty().then(Text::new("watching").color("gray")).then(Text::new("  ·  sneak to stop").color("dark_gray")))
                 }
                 Camera::Me => {
-                    let subject = self.hub.world.state().pose;
+                    let subject = self.feed.world.state().pose;
                     let radius = f64::from(self.hub.settings.view_distance * 16);
                     let far = subject.is_some_and(|s| (self.pose.x - s.x).hypot(self.pose.z - s.z) > radius);
                     // terrain from the archive is as old as the subject's last visit: say so
@@ -981,7 +1011,7 @@ impl Session {
     }
     /// The subject's inventory as a read-only chest: armor + off hand on top, then main, then hotbar.
     async fn send_inventory(&mut self) -> Result<()> {
-        let inv = self.hub.world.state().inventory.clone().unwrap_or_default();
+        let inv = self.feed.world.state().inventory.clone().unwrap_or_default();
         let empty = Bytes::from_static(&[0]);
         let slot = |i: usize| inv.get(i).cloned().unwrap_or_else(|| empty.clone());
         let mut view = vec![empty.clone(); 45];

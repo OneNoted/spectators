@@ -4,7 +4,7 @@
 //! Frames (both directions): `[u32 length][u8 type][payload]`.
 
 use crate::config::{FeedConfig, InjectConfig};
-use crate::hub::Hub;
+use crate::hub::Feed;
 use crate::world::{Pose, Status};
 use anyhow::{bail, Result};
 use bytes::Bytes;
@@ -36,7 +36,7 @@ pub const REQUEST_POSITIONS: u8 = 0x81;
 
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 
-pub async fn run(hub: Arc<Hub>, cfg: FeedConfig) {
+pub async fn run(hub: Arc<Feed>, cfg: FeedConfig) {
     let mut last_inject: Option<Instant> = None;
     loop {
         match TcpStream::connect(&cfg.addr).await {
@@ -54,7 +54,7 @@ pub async fn run(hub: Arc<Hub>, cfg: FeedConfig) {
                 if let Some(inject) = &cfg.inject {
                     if last_inject.is_none_or(|t| t.elapsed() > Duration::from_secs(20)) {
                         last_inject = Some(Instant::now());
-                        if let Err(e) = install_tap(inject).await {
+                        if let Err(e) = install_tap(inject, &cfg.addr).await {
                             tracing::debug!("couldn't install the tap yet: {e}");
                         }
                     }
@@ -65,7 +65,7 @@ pub async fn run(hub: Arc<Hub>, cfg: FeedConfig) {
     }
 }
 
-async fn session(hub: &Arc<Hub>, stream: TcpStream) -> Result<()> {
+async fn session(hub: &Arc<Feed>, stream: TcpStream) -> Result<()> {
     stream.set_nodelay(true)?;
     let (read, mut write) = stream.into_split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Bytes>();
@@ -82,7 +82,7 @@ async fn session(hub: &Arc<Hub>, stream: TcpStream) -> Result<()> {
     result
 }
 
-async fn read_loop(hub: &Arc<Hub>, mut r: BufReader<tokio::net::tcp::OwnedReadHalf>) -> Result<()> {
+async fn read_loop(hub: &Arc<Feed>, mut r: BufReader<tokio::net::tcp::OwnedReadHalf>) -> Result<()> {
     loop {
         let len = match r.read_u32().await {
             Ok(n) => n as usize,
@@ -145,10 +145,15 @@ fn parse_status(v: &serde_json::Value) -> Status {
 }
 
 /// Ask a mineflayer bot's control panel to (re)load the tap. Harmless if it isn't ready yet.
-async fn install_tap(cfg: &InjectConfig) -> Result<()> {
+async fn install_tap(cfg: &InjectConfig, addr: &str) -> Result<()> {
     let script = serde_json::to_string(&cfg.script.display().to_string())?;
+    let port: u16 = addr
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse().ok())
+        .filter(|p| *p != 0)
+        .ok_or_else(|| anyhow::anyhow!("feed address must include its tap port"))?;
     let code = format!(
-        "const m = process.mainModule; const p = {script}; try {{ globalThis.spec?.close() }} catch {{}} delete m.constructor._cache[p]; globalThis.spec = m.require(p)(bot, {{ log }}); return \"tap loaded\""
+        "const m = process.mainModule; const p = {script}; try {{ globalThis.spec?.close() }} catch {{}} delete m.constructor._cache[p]; globalThis.spec = m.require(p)(bot, {{ port: {port}, log }}); return \"tap loaded\""
     );
     let body = format!("js {code}");
     let request = format!(

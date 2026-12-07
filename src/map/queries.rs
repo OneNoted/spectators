@@ -35,7 +35,7 @@ pub fn rows<T>(db: &Connection, sql: &str, args: impl Params, f: impl FnMut(&Row
 pub fn dimension(db: &Connection, w: &str, d: &str) -> Result<i64> {
     db.query_row("SELECT id FROM dimension WHERE world=? AND dir=?", params![w, d], |r| r.get(0)).optional()?.ok_or_else(missing)
 }
-pub fn info(map: &Map, db: &Connection, current: Option<&str>, can_edit: bool) -> Result<Value> {
+pub fn info(map: &Map, db: &Connection, current: &[Arc<str>], can_edit: bool) -> Result<Value> {
     let mut worlds = vec![];
     for w in rows(db, "SELECT id FROM world ORDER BY id", [], |r| r.get::<_, String>(0))? {
         let dimensions = rows(db, "SELECT dir,name,min_y,height,chunks FROM dimension WHERE world=? ORDER BY name", [&w], |r| {
@@ -43,7 +43,7 @@ pub fn info(map: &Map, db: &Connection, current: Option<&str>, can_edit: bool) -
                 "id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"min_y":r.get::<_,i32>(2)?,"height":r.get::<_,i32>(3)?,"chunks":r.get::<_,i64>(4)?
             }))
         })?;
-        worlds.push(json!({"id":w,"current":current==Some(&w),"seed_known":seed(&map.cfg,&w).is_some(),"dimensions":dimensions}));
+        worlds.push(json!({"id":w,"current":current.iter().any(|id| id.as_ref() == w),"seed_known":seed(&map.cfg,&w).is_some(),"dimensions":dimensions}));
     }
     let sets: Vec<_> =
         sets().iter().map(|s| json!({"name":s.name,"dimension":s.dimension,"spacing":s.spacing,"separation":s.separation})).collect();

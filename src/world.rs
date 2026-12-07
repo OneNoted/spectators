@@ -171,6 +171,7 @@ pub const MARKER_COLOR: u32 = 0x55FFFF;
 pub struct World {
     pub subject: Option<Subject>,
     pub ready: bool,
+    pub generation: u64,
     in_play: bool,
     pub config: Vec<Pkt>,
     login: Option<Bytes>,
@@ -200,6 +201,7 @@ impl World {
         World {
             subject: None,
             ready: false,
+            generation: 0,
             in_play: false,
             config: Vec::new(),
             login: None,
@@ -229,6 +231,7 @@ impl World {
     }
 
     fn clear_play(&mut self) {
+        self.generation += 1;
         self.login = None;
         self.respawn = None;
         self.singles.clear();

@@ -37,7 +37,8 @@ const MAX_BACKLOG = 96 * 1024 * 1024
 const HISTORY_SLICE = 256 * 1024 // bytes of history written per step; the next step waits for the socket to drain
 
 /** Attach to the raw packet recorder. Returns { attach, close, port } for reconnects and reloads. */
-module.exports = function start(initialBot, { port = 25567, log = console.log, test = false } = {}) {
+module.exports = function start(initialBot, { port = Number(process.env.BOT_SPECTATOR_PORT ?? 25567), log = console.log, test = false } = {}) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new RangeError('Tap port must be an integer from 1 to 65535')
   const key = test ? '__specTapTest' : '__specTap'
   try {
     globalThis[key]?.close()
