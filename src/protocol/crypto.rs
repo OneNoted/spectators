@@ -4,23 +4,23 @@ use aes::cipher::{BlockEncrypt, KeyInit};
 use aes::Aes128;
 use anyhow::{bail, Context, Result};
 use rsa::pkcs8::EncodePublicKey;
-use rsa::{Pkcs1v15Encrypt, RsaPrivateKey};
+use rsa::PrivateKey;
 use sha1::{Digest, Sha1};
 
 /// The RSA key pair announced in the encryption request.
 pub struct ServerKey {
-    private: RsaPrivateKey,
+    private: PrivateKey,
     pub public_der: Vec<u8>,
 }
 
 impl ServerKey {
     pub fn generate() -> Result<Self> {
-        let private = RsaPrivateKey::new(&mut rand::thread_rng(), 1024).context("generating the server key")?;
+        let private = PrivateKey::new(&mut rand::rng(), 1024).context("generating the server key")?;
         let public_der = private.to_public_key().to_public_key_der().context("encoding the server key")?.into_vec();
         Ok(ServerKey { private, public_der })
     }
     pub fn decrypt(&self, data: &[u8]) -> Result<Vec<u8>> {
-        self.private.decrypt(Pkcs1v15Encrypt, data).context("decrypting the client's key")
+        self.private.pkcs1v15_decrypt(data).context("decrypting the client's key")
     }
 }
 
@@ -131,6 +131,21 @@ pub async fn has_joined(session_server: &str, name: &str, hash: &str, permit: to
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_server_key_decrypts_what_a_client_encrypts_to_it() {
+        use rsa::pkcs8::DecodePublicKey;
+        let key = ServerKey::generate().unwrap();
+        // A client only ever sees the DER bytes from the encryption request.
+        let public = rsa::PublicKey::from_public_key_der(&key.public_der).unwrap();
+        let secret = [7u8; 16];
+        let sealed = public.pkcs1v15_encrypt(&secret).unwrap();
+        assert_eq!(sealed.len(), 128, "the protocol's key is 1024 bits");
+        assert_eq!(key.decrypt(&sealed).unwrap(), secret);
+        // Bad padding is answered with a made-up message, not an error, so nothing leaks through
+        // timing. The login catches it at the challenge and at the secret's length.
+        assert_ne!(key.decrypt(&[1u8; 128]).unwrap_or_default(), secret);
+    }
 
     #[test]
     fn server_hashes() {

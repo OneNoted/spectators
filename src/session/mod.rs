@@ -13,7 +13,6 @@ use crate::protocol::ids::{serverbound, PROTOCOL, VERSION_NAME};
 use crate::protocol::packets as pk;
 use crate::protocol::{Pkt, Text};
 use anyhow::{bail, Context, Result};
-use rand::RngCore;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -118,8 +117,7 @@ async fn login(hub: &Hub, rd: &mut FrameReader, wr: &mut FrameWriter, protocol: 
 
     let (name, profile, properties) = if hub.settings.online_mode {
         let key = hub.server_key();
-        let mut challenge = [0u8; 4];
-        rand::thread_rng().fill_bytes(&mut challenge);
+        let challenge: [u8; 4] = rand::random();
         wr.queue_raw(&pk::encryption_request(&key.public_der, &challenge));
         wr.flush().await?;
         let reply = rd.read().await?;
