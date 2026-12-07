@@ -211,6 +211,10 @@ impl Recovery {
         Ok(done)
     }
 }
+/// How soon a small change reaches the tiles on disk, and how many changed tiles still count as small.
+const QUICK: Duration = Duration::from_secs(1);
+const QUICK_TILES: usize = 4;
+
 pub struct Index {
     db: Connection,
     _lock: fs::File,
@@ -512,6 +516,19 @@ impl Index {
                 let result = recovery.slice(&mut self, &archive, slice.min(2000 - batch));
                 batch += self.metrics.skip(result)?.unwrap_or(0);
             }
+            // A few changed tiles (someone digging or building) are published within a second, so
+            // the map keeps up with what is happening. A flood of them (a tap replaying its
+            // session, a reindex) is published in larger, rarer batches: each is a file to
+            // compress and sync.
+            let few = self.tiles.backlog() <= QUICK_TILES;
+            if last_tile.elapsed() >= if few { QUICK } else { Duration::from_secs(5) } {
+                self.tiles.flush(&self.db, &mut self.metrics)?;
+                last_tile = Instant::now();
+            }
+            if last_pyramid.elapsed() >= if self.tiles.pending() <= QUICK_TILES { QUICK * 2 } else { Duration::from_secs(10) } {
+                self.tiles.pyramid(&self.db, &mut self.metrics)?;
+                last_pyramid = Instant::now();
+            }
             let replay_done = self.since.is_some() && !recovery.pending();
             let edit = edits.try_recv().ok();
             if replay_done
@@ -519,6 +536,8 @@ impl Index {
                 || last_commit.elapsed() >= Duration::from_secs(2)
                 || edit.is_some()
                 || (replaying && self.tiles.backlog() >= 8)
+                // viewers hear of published tiles when their versions are committed
+                || (self.tiles.has_news() && self.since.is_none())
             {
                 // Commit replay cursors only when their tiles (including parents) are on disk.
                 if self.since.is_some() {
@@ -533,14 +552,6 @@ impl Index {
                 self.commit()?;
                 batch = 0;
                 last_commit = Instant::now();
-            }
-            if last_tile.elapsed() >= Duration::from_secs(5) {
-                self.tiles.flush(&self.db, &mut self.metrics)?;
-                last_tile = Instant::now();
-            }
-            if last_pyramid.elapsed() >= Duration::from_secs(10) {
-                self.tiles.pyramid(&self.db, &mut self.metrics)?;
-                last_pyramid = Instant::now();
             }
             if let Some(edit) = edit {
                 edit.apply(&mut self.db, &self.events)?;
