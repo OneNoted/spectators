@@ -161,6 +161,25 @@ impl Entity {
     }
 }
 
+/// Where an entity position sync (26.3) says the entity is. It comes as one place, or as a few
+/// timed steps towards one; the last step is where it ends up.
+fn synced_position(r: &mut Reader) -> Option<(i32, [f64; 3])> {
+    let place = |r: &mut Reader| Some([r.f64().ok()?, r.f64().ok()?, r.f64().ok()?]);
+    let entity = r.varint().ok()?;
+    match r.varint().ok()? {
+        0 => Some((entity, place(r)?)),
+        1 => {
+            let mut last = None;
+            for _ in 0..r.varint().ok()?.clamp(0, 64) {
+                last = Some(place(r)?);
+                r.varint().ok()?; // the tick it is due
+            }
+            Some((entity, last?))
+        }
+        _ => None,
+    }
+}
+
 /// An entity the subject sees right now, for the map.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sighting {
@@ -464,14 +483,22 @@ impl World {
                 }
                 Live::Forward(p)
             }
-            P::TELEPORT_ENTITY | P::ENTITY_POSITION_SYNC => {
+            P::TELEPORT_ENTITY => {
                 if let (Ok(entity), Ok(x), Ok(y), Ok(z)) = (r.varint(), r.f64(), r.f64(), r.f64()) {
                     // a teleport may be relative per axis: its flags follow the motion and the rotation
-                    let relative = if id == P::TELEPORT_ENTITY { r.take(32).and_then(|_| r.i32()).unwrap_or(0) } else { 0 };
+                    let relative = r.take(32).and_then(|_| r.i32()).unwrap_or(0);
                     if let Some(e) = self.entities.get_mut(&entity) {
                         for (axis, (at, to)) in e.at.iter_mut().zip([x, y, z]).enumerate() {
                             *at = if relative & (1 << axis) != 0 { *at + to } else { to };
                         }
+                    }
+                }
+                Live::Forward(p)
+            }
+            P::ENTITY_POSITION_SYNC => {
+                if let Some((entity, at)) = synced_position(&mut r) {
+                    if let Some(e) = self.entities.get_mut(&entity) {
+                        e.at = at;
                     }
                 }
                 Live::Forward(p)
@@ -837,6 +864,33 @@ mod tests {
         assert_eq!(at(&w, 70), Some([11.5, 64.0, -4.25]));
         w.apply_play(pk::teleport_entity(8, 100.0, 65.0, 200.0, 0.0, 0.0, true));
         assert_eq!(at(&w, 80), Some([100.0, 65.0, 200.0]));
+
+        // a position sync comes as timed steps, and the last is where the entity ends up
+        let sync = |entity: i32, kind: i32, steps: &[[f64; 3]]| {
+            let mut b = packet(P::ENTITY_POSITION_SYNC);
+            b.put_varint(entity);
+            b.put_varint(kind);
+            if kind == 1 {
+                b.put_varint(steps.len() as i32);
+            }
+            for (i, s) in steps.iter().enumerate() {
+                s.iter().for_each(|v| b.put_f64(*v));
+                if kind == 1 {
+                    b.put_varint(i as i32 + 1);
+                }
+            }
+            b.put_f32(90.0);
+            b.put_f32(0.0);
+            b.put_bool(true);
+            Packet::new(b.freeze())
+        };
+        w.apply_play(sync(7, 1, &[[20.25, 64.0, -8.0], [21.5, 64.5, -9.75]]));
+        assert_eq!(at(&w, 70), Some([21.5, 64.5, -9.75]));
+        w.apply_play(sync(7, 0, &[[11.5, 64.0, -4.25]]));
+        assert_eq!(at(&w, 70), Some([11.5, 64.0, -4.25]));
+        w.apply_play(sync(7, 1, &[]));
+        w.apply_play(sync(7, 9, &[[1.0, 2.0, 3.0]]));
+        assert_eq!(at(&w, 70), Some([11.5, 64.0, -4.25]), "a sync that says nowhere moves nothing");
 
         // a rider gets no moves of its own: it is where its vehicle is
         let mut ride = packet(P::SET_PASSENGERS);
