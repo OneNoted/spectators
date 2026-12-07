@@ -1,7 +1,0 @@
-{
-  "name": "spectators-viewer",
-  "private": true,
-  "dependencies": {
-    "prismarine-viewer": "^1.33.0"
-  }
-}

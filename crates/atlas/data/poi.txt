@@ -1,0 +1,38 @@
+# Points of interest the index keeps for every stored chunk.
+#   <kind> <source>...
+# Sources: `entity:<block entity type>` (one row each, with its position) or `block:<block name>`
+# (one row per chunk: how many, and where the first one is). `*` matches any run of characters.
+spawner entity:mob_spawner
+trial_spawner entity:trial_spawner
+vault entity:vault
+chest entity:chest entity:trapped_chest
+barrel entity:barrel
+shulker_box entity:shulker_box
+ender_chest entity:ender_chest
+bell entity:bell
+lectern entity:lectern
+beacon entity:beacon
+conduit entity:conduit
+enchanting_table entity:enchanting_table
+brewing_stand entity:brewing_stand
+end_gateway entity:end_gateway
+bookshelf block:bookshelf block:chiseled_bookshelf
+nether_portal block:nether_portal
+end_portal block:end_portal
+end_portal_frame block:end_portal_frame
+reinforced_deepslate block:reinforced_deepslate
+sculk_shrieker block:sculk_shrieker
+budding_amethyst block:budding_amethyst
+bed block:*_bed
+composter block:composter
+crying_obsidian block:crying_obsidian
+gilded_blackstone block:gilded_blackstone
+nether_brick_fence block:nether_brick_fence
+purpur block:purpur_block block:purpur_pillar
+prismarine_bricks block:prismarine_bricks block:dark_prismarine
+sea_lantern block:sea_lantern
+rail block:rail
+cobweb block:cobweb
+dragon_egg block:dragon_egg
+anvil block:anvil block:chipped_anvil block:damaged_anvil
+crafter block:crafter

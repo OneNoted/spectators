@@ -1,6 +1,4 @@
-// Persistent mineflayer bot (Minecraft 26.3) with a control panel, live viewer and chat commands.
-//   Control panel:  http://127.0.0.1:3007      (command box, live view, log, screenshots)
-//   Live viewer:    http://127.0.0.1:3008
+// Persistent mineflayer bot with a loopback operator API and chat commands.
 //   CLI:            ./ctl cmd 'diamonds 5' | ./ctl status | ./ctl stop | ./ctl shot | ./ctl eval '<js>'
 //   In-game chat:   "!<command>" from players listed in owners.json
 // Commands: see HELP below.
@@ -9,7 +7,6 @@ const { countItems, gotoWithTimeout } = require('./scripts/primitives')
 const fs = require('fs')
 const path = require('path')
 const http = require('http')
-const { execFile } = require('child_process')
 const mineflayer = require('mineflayer')
 const { pathfinder, Movements, goals } = require('mineflayer-pathfinder')
 const { Vec3 } = require('vec3')
@@ -48,14 +45,13 @@ const HELP = [
   'surface                dig/walk up to the surface',
   'eat                    eat now',
   'say <text>             send a chat message',
-  'js <code>              run JavaScript in the bot (control panel only)',
+  'js <code>              run JavaScript in the bot (local control API only)',
   'help                   this list'
 ]
 
 let bot, mcData, firstJoin
 let task = null // { name, started }
 let stopRequested = false
-let viewer = null
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const fmtPos = (p) => (p ? `${p.x.toFixed(1)},${p.y.toFixed(1)},${p.z.toFixed(1)}` : '?')
@@ -177,13 +173,6 @@ function start() {
     } catch (e) {
       log('spectator failed: ' + e.message)
     }
-    if (!viewer) {
-      try {
-        viewer = require('./viewer')(bot, { port: 3008, viewDistance: 4, log })
-      } catch (e) {
-        log('viewer failed', e.message)
-      }
-    }
   })
   bot.on('health', () => {
     autoEat().catch(() => {})
@@ -205,10 +194,6 @@ function start() {
     H.stop()
   })
   bot.on('end', (r) => {
-    if (viewer) {
-      viewer.close()
-      viewer = null
-    }
     clearInterval(defendTimer)
     if (duplicateLogin) {
       log('END: account logged in elsewhere — staying offline. Restart the mcbot service to reconnect.')
@@ -710,7 +695,7 @@ async function command(text, { from = 'panel', allowJs = false } = {}) {
     case 'surface':
       return runTask('surface', surface)
     case 'js': {
-      if (!allowJs) return 'js is only allowed from the control panel'
+      if (!allowJs) return 'js is only allowed from the local control API'
       const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
       const code = text.trim().slice(2)
       const params = ['bot', 'H', 'Vec3', 'mcData', 'goals', 'log', 'sleep']
@@ -739,37 +724,6 @@ function onChat(username, message, whisper = false) {
     .catch((e) => bot.chat('error: ' + e.message.slice(0, 150)))
 }
 
-// ---------- screenshots ----------
-function screenshot() {
-  return new Promise((resolve, reject) => {
-    const file = path.join(SHOTS, `shot-${new Date().toISOString().replace(/[:.]/g, '-')}.png`)
-    execFile(
-      'chromium',
-      [
-        '--headless=new',
-        '--no-sandbox',
-        '--hide-scrollbars',
-        '--use-angle=swiftshader',
-        '--enable-unsafe-swiftshader',
-        '--ignore-gpu-blocklist',
-        '--window-size=1280,720',
-        '--virtual-time-budget=12000',
-        `--screenshot=${file}`,
-        'http://127.0.0.1:3008/'
-      ],
-      { timeout: 60000 },
-      (err) => {
-        if (fs.existsSync(file)) {
-          fs.copyFileSync(file, path.join(SHOTS, 'latest.png'))
-          resolve(file)
-        } else reject(err || new Error('no screenshot written'))
-      }
-    )
-  })
-}
-
-// ---------- HTTP: control panel + API ----------
-const PANEL = fs.readFileSync(path.join(DIR, 'panel.html'), 'utf8')
 http
   .createServer(async (req, res) => {
     const send = (code, obj, type = 'application/json') => {
@@ -783,7 +737,6 @@ http
     }
     try {
       const url = new URL(req.url, 'http://x')
-      if (url.pathname === '/') return send(200, PANEL, 'text/html')
       if (url.pathname === '/status') return send(200, H.status())
       if (url.pathname === '/log')
         return send(200, logLines.slice(-(+url.searchParams.get('n') || 80)).join('\n'), 'text/plain')
@@ -792,7 +745,8 @@ http
         return send(200, { ok: true })
       }
       if (url.pathname === '/shot') {
-        const f = await screenshot()
+        if (!bot?.entity || bot._client?.ended || !globalThis.M) return send(503, { error: 'map unavailable' })
+        const { file: f } = globalThis.M.render({ name: 'latest.png' })
         return send(200, { ok: true, file: f })
       }
       if (url.pathname === '/shot.png') {
@@ -816,6 +770,6 @@ http
       send(500, { error: e.message })
     }
   })
-  .listen(3007, '127.0.0.1', () => log('control panel on http://127.0.0.1:3007'))
+  .listen(3007, '127.0.0.1', () => log('local control API on http://127.0.0.1:3007'))
 
 start()

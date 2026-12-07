@@ -14,5 +14,4 @@ for (const name of ['climbUsingJump', 'proportionalLiquidGravity']) {
   const feature = require('prismarine-physics/lib/features.json').find(entry => entry.name === name)
   assert.ok(feature.versions.includes(version), name)
 }
-require('../viewer')
-console.log('Loaded the 26.3 stack, compiled packet codecs and resolved the browser viewer.')
+console.log('Loaded the 26.3 stack, compiled packet codecs.')

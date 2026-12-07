@@ -11,7 +11,7 @@ From the repository root, run `bash scripts/setup-deps.sh`. With mise, `mise run
 
 The setup script pins each PR to a full commit ID and integrates it in a shallow checkout under `deps/`. The data merge ignores trailing whitespace because two branches edited the same YAML flags. Completed checkouts are reused on subsequent runs. If you have an older hand-built checkout in that directory, move it aside before running setup.
 
-The root lockfile supplies the npm dependencies. Setup links the three JavaScript checkouts into `node_modules/`, links the merged data inside the `minecraft-data` wrapper, and regenerates its version index. The separate viewer project uses its own lockfile and prismarine-viewer ^1.33.0 under `deps/viewer` so translating blocks for the browser does not replace the bot's protocol data.
+The root lockfile supplies the npm dependencies. Setup links the three JavaScript checkouts into `node_modules/`, links the merged data inside the `minecraft-data` wrapper, and regenerates its version index.
 
 Two small fixes sit on top:
 

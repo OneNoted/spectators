@@ -57,9 +57,9 @@ For an existing farm, supply `world.farm` or restore your private `farm.json`. I
 
 Keep a separate checkout and state directory for each world. Restore the original farm layout and Microsoft cache when migrating an existing installation. Runtime state and logs are ignored by Git.
 
-## Control panel and CLI
+## Local control API and CLI
 
-Open **http://127.0.0.1:3007/** for the command box, log and first-person view. The browser viewer also runs at **http://127.0.0.1:3008/**. The operator API can execute arbitrary JavaScript in the bot process. Keep port 3007 private.
+The operator API can execute arbitrary JavaScript in the bot process. Keep port 3007 private.
 
 ```bash
 ./ctl status
@@ -70,7 +70,7 @@ Open **http://127.0.0.1:3007/** for the command box, log and first-person view. 
 ./ctl shot
 ```
 
-`GET /status` reports position, inventory and health. `GET /log?n=30` returns text. `POST /cmd` accepts a plain command body and returns JSON. It returns HTTP 503 while disconnected. `GET /shot` captures the browser view and `GET /shot.png` serves the latest capture. `./ctl stop` stops a foreground command. Use `J.stop()` for a watched job and `AP.off()` to pause scheduling another. The in-game allowlist cannot grant access to `js`.
+`GET /status` reports position, inventory and health. `GET /log?n=30` returns text. `POST /cmd` accepts a plain command body and returns JSON. It returns HTTP 503 while disconnected. `GET /shot` renders the loaded terrain as a top-down PNG and `GET /shot.png` serves the latest capture. `./ctl stop` stops a foreground command. Use `J.stop()` for a watched job and `AP.off()` to pause scheduling another. The in-game allowlist cannot grant access to `js`.
 
 ### Running under systemd
 
@@ -111,7 +111,7 @@ Run `systemctl --user daemon-reload` and `systemctl --user enable --now spectato
 | notify.js | N | Status messages, chat mirror and quoted replies. |
 | autopilot.js | AP | Job selection, supply preemption and cooldowns. |
 
-`viewer.js` translates 26.3 block states for prismarine-viewer's 1.21.4 assets. `spectator.js` loads the spectators tap from `../feeders/mineflayer.js`. Changes to `bot.js`, configuration or shared process helpers take effect on restart.
+`spectator.js` loads the spectators tap from `../feeders/mineflayer.js`. Changes to `bot.js`, configuration or shared process helpers take effect on restart.
 
 ### Jobs and autopilot
 

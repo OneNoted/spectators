@@ -6,7 +6,12 @@ description = "Watch someone's Minecraft world live from a real client: a specta
 license = "MIT"
 readme = "README.md"
 
+[workspace]
+members = [".", "crates/archive", "crates/atlas"]
+
 [dependencies]
+spectators-archive = { path = "crates/archive" }
+spectators-atlas = { path = "crates/atlas" }
 base64 = "0.22"
 anyhow = "1"
 bytes = "1"

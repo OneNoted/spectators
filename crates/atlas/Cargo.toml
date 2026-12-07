@@ -1,0 +1,11 @@
+[package]
+name = "spectators-atlas"
+version = "0.1.0"
+edition = "2021"
+description = "Reads Minecraft 26.3 chunk packets into map tiles, points of interest and structure placement"
+license = "MIT"
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
