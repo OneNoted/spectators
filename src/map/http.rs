@@ -159,6 +159,23 @@ async fn info(State(a): State<App>, ConnectInfo(peer): ConnectInfo<SocketAddr>, 
 async fn biomes(State(a): State<App>, Path(w): Path<String>) -> Reply<Json<Value>> {
     read(a.map, move |_, db| q::biomes(db, &w)).await
 }
+/// What the subjects found in the containers they opened, in every dimension of a world.
+async fn containers(State(a): State<App>, Path(w): Path<String>) -> Json<Value> {
+    Json(Value::Array(a.hub.containers.of(&w).iter().map(|c| c.json()).collect()))
+}
+/// What each subject in a world is carrying right now.
+async fn carried(State(a): State<App>, Path(w): Path<String>) -> Json<Value> {
+    Json(carrying(&a.hub).into_iter().filter(|c| c["world"] == *w).collect())
+}
+fn carrying(hub: &Hub) -> Vec<Value> {
+    let one = |feed: &Arc<Feed>| {
+        let name = feed.label(); // takes the world lock itself
+        let w = feed.world.state();
+        let items = crate::containers::contents(w.inventory.as_deref().filter(|_| w.ready)?);
+        Some(json!({"name":name,"world":&**w.terrain.world()?,"items":items}))
+    };
+    hub.feeds.iter().filter_map(one).collect()
+}
 #[derive(Default, Deserialize)]
 struct Filters {
     near: Option<String>,
@@ -487,6 +504,8 @@ pub(super) fn router(
             get(|State(a): State<App>| async move { ([(header::CONTENT_TYPE, "application/octet-stream")], a.map.palette.clone()) }),
         )
         .route("/api/w/{world}/biomes", get(biomes))
+        .route("/api/w/{world}/containers", get(containers))
+        .route("/api/w/{world}/carried", get(carried))
         .route("/api/w/{world}/{dim}/markers", get(markers).post(add))
         .route("/api/markers/{id}", put(update).delete(delete))
         .route("/api/w/{world}/{dim}/tile/{level}/{x}/{z}", get(tile))
@@ -505,6 +524,7 @@ pub async fn serve(listener: tokio::net::TcpListener, map: Arc<Map>, hub: Arc<Hu
         let mut health = map.archive_health();
         let mut tracker = live::Tracker::default();
         let mut ticks = 0u64;
+        let (mut filed, mut pockets) = (hub.containers.version(), Vec::new());
         loop {
             interval.tick().await;
             // Once a second, whether or not a map is open: who was last seen where is only known
@@ -519,6 +539,18 @@ pub async fn serve(listener: tokio::net::TcpListener, map: Arc<Map>, hub: Arc<Hu
                     }
                     changed
                 });
+            }
+            if ticks.is_multiple_of(4) && hub.containers.version() != filed {
+                filed = hub.containers.version();
+                send(&map.events, "containers", json!({}));
+            }
+            // what the subjects carry changes with every block they mine: every other second will do
+            if ticks.is_multiple_of(8) && map.events.receiver_count() > 0 {
+                let now = carrying(&hub);
+                if now != pockets {
+                    send(&map.events, "carried", Value::Array(now.clone()));
+                    pockets = now;
+                }
             }
             // open maps hear about lost archive writes as they happen (new ones read /api/info)
             let now = map.archive_health();

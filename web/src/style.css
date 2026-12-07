@@ -295,6 +295,15 @@ input[type="checkbox"] {
   border: 1.25px solid var(--ink);
   justify-self: center;
 }
+/* a container a subject has looked into: a little chest */
+.places .crate {
+  width: 13px;
+  height: 10px;
+  border: 1.25px solid var(--ink);
+  border-radius: 2px;
+  background: linear-gradient(#a9793a 0 34%, var(--ink) 34% 46%, #a9793a 46%);
+  justify-self: center;
+}
 /* who is here: the watched players as their arrow, the players they see as their ringed dot */
 .places.people {
   margin-bottom: 6px;
@@ -515,6 +524,34 @@ legend {
 }
 #card p {
   margin: 0 0 6px;
+}
+#card h4 {
+  margin: 6px 0 2px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+/* what's inside: counts in a column, the most first */
+#card .items {
+  margin: 0 0 6px;
+  padding: 0;
+  list-style: none;
+  max-height: 190px;
+  overflow-y: auto;
+  font-size: 14px;
+}
+#card .items li {
+  display: grid;
+  grid-template-columns: 4.5ch 1fr;
+  gap: 6px;
+}
+#card .items .num {
+  text-align: right;
+}
+#card .items .more {
+  display: block;
+  color: var(--ink-soft);
+  font-style: italic;
 }
 #card .acts {
   display: flex;

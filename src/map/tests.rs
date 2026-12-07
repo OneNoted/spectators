@@ -651,3 +651,47 @@ async fn structures_use_an_independent_reader() -> Result<()> {
     assert_eq!(result??[0]["chunks"], 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn containers_are_listed_per_world_with_what_they_hold() -> Result<()> {
+    use crate::containers::Container;
+    let f = Fixture::new()?;
+    let (m, _tx) = f.start()?;
+    let hub = Arc::new(Hub::new(&f.cfg, None, None));
+    let (_pose, subject) = tokio::sync::watch::channel(vec![]);
+    let (_scene, scene) = tokio::sync::watch::channel(Default::default());
+    let router = http::router(m.clone(), hub.clone(), subject, scene);
+
+    let stack = |item, count| crate::protocol::packets::item_stack(item, count);
+    let barrel = Container {
+        world: f.world.to_string(),
+        dimension: DIR.into(),
+        at: [3, 70, -2],
+        also: None,
+        block: "barrel".into(),
+        owner: None,
+        title: None,
+        menu: 2,
+        size: 63,
+        slots: vec![stack(1, 64), Bytes::from_static(&[0]), stack(1, 6), stack(2, 1)],
+        packed: vec![(2, 128)],
+        seen: 5_000,
+        by: "bot-a".into(),
+    };
+    hub.containers.record(barrel.clone());
+    hub.containers.record(Container { world: "elsewhere".into(), ..barrel });
+
+    let list = get(&router, &format!("/api/w/{}/containers", f.world)).await?;
+    assert_eq!(list.as_array().map(Vec::len), Some(1), "only this world's");
+    let c = &list[0];
+    assert_eq!((c["x"].as_i64(), c["y"].as_i64(), c["z"].as_i64(), c["dimension"].as_str()), (Some(3), Some(70), Some(-2), Some(DIR)));
+    assert_eq!(
+        (c["block"].as_str(), c["by"].as_str(), c["seen"].as_u64(), c["slots"].as_u64(), c["used"].as_u64()),
+        (Some("barrel"), Some("bot-a"), Some(5), Some(4), Some(3))
+    );
+    assert_eq!(c["items"], json!([["stone", 70], ["granite", 1]]), "stacks of one item are added up, the most first");
+    assert_eq!(c["packed"], json!([["granite", 128]]), "and what is packed inside boxes is listed apart");
+    assert_eq!(get(&router, &format!("/api/w/{}/carried", f.world)).await?, json!([]), "nobody is being watched");
+    m.finish()?;
+    Ok(())
+}

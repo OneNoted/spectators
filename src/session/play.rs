@@ -3,6 +3,7 @@
 
 use super::{can_watch, Identity};
 use crate::access::Standing;
+use crate::containers::Container;
 use crate::hub::{Feed, Hub, Notice, WorldEvent, BOSS_BAR};
 use crate::lobby::{self, island};
 use crate::net::{FrameReader, FrameWriter};
@@ -94,6 +95,8 @@ pub(crate) struct Session {
     registries: Registries,
     pub(super) inventory_open: bool,
     inventory_state: i32,
+    /// The container whose last seen contents are on the viewer's screen.
+    looking_in: Option<Container>,
     pub(super) sidebar: bool,
     crouching: bool,
     hint: String,
@@ -141,6 +144,7 @@ impl Session {
             registries: Registries::default(),
             inventory_open: false,
             inventory_state: 0,
+            looking_in: None,
             sidebar: true,
             crouching: false,
             hint: String::new(),
@@ -309,6 +313,7 @@ impl Session {
         self.shown_at = None;
         self.view = None;
         self.inventory_open = false;
+        self.looking_in = None;
         self.hint.clear();
         self.crouching = false;
     }
@@ -836,7 +841,17 @@ impl Session {
                 }
             }
             SP::CONTAINER_CLICK if self.inventory_open => self.send_inventory().await?, // view only: undo the client's guess
-            SP::CONTAINER_CLOSE => self.inventory_open = false,
+            SP::CONTAINER_CLICK if self.looking_in.is_some() => self.send_container().await?,
+            SP::CONTAINER_CLOSE => {
+                self.inventory_open = false;
+                self.looking_in = None;
+            }
+            SP::USE_ITEM_ON if self.place == Place::World => {
+                let _hand = r.varint();
+                if let Ok(v) = r.i64() {
+                    self.open_container([(v >> 38) as i32, ((v << 52) >> 52) as i32, ((v << 26) >> 38) as i32]).await?;
+                }
+            }
             _ => {}
         }
         Ok(true)
@@ -1026,6 +1041,7 @@ impl Session {
         let title = Text::empty().then(Text::head(v.subject.uuid)).then(Text::new(format!(" {}", v.subject.username)).color("dark_gray"));
         self.send(&pk::open_screen(1, crate::protocol::ids::MENU_GENERIC_9X5, &title)).await?;
         self.inventory_open = true;
+        self.looking_in = None;
         self.send_inventory().await
     }
     /// The subject's inventory as a read-only chest: armor + off hand on top, then main, then hotbar.
@@ -1042,6 +1058,42 @@ impl Session {
         }
         self.inventory_state = (self.inventory_state + 1) & 0x7fff;
         self.send(&pk::container_content(1, self.inventory_state, &view)).await
+    }
+
+    // ------------------------------------------------------------ containers
+
+    /// Right-clicking a container shows what a subject found in it the last time one looked.
+    /// Nobody's game is touched: the window is ours, filled from the record.
+    async fn open_container(&mut self, at: [i32; 3]) -> Result<()> {
+        let place = {
+            let w = self.feed.world.state();
+            w.terrain.world().map(|world| (world.clone(), spectators_archive::sanitize(&w.dimension)))
+        };
+        let Some(c) = place.and_then(|(world, dimension)| self.hub.containers.at(&world, &dimension, at)) else { return Ok(()) };
+        let name = c.title.clone().unwrap_or_else(|| c.block.replace('_', " "));
+        let seen = format!("  seen {} by {}", ago(crate::terrain::unix_millis().saturating_sub(c.seen) / 1000), c.by);
+        let title = Text::new(name).then(Text::new(seen).color("dark_gray"));
+        self.send(&pk::open_screen(1, c.menu, &title)).await?;
+        self.inventory_open = false;
+        self.looking_in = Some(c);
+        self.send_container().await
+    }
+    async fn send_container(&mut self) -> Result<()> {
+        let Some(c) = &self.looking_in else { return Ok(()) };
+        let mut view = c.slots.clone();
+        view.resize(c.size.max(view.len()), Bytes::from_static(&[0]));
+        self.inventory_state = (self.inventory_state + 1) & 0x7fff;
+        self.send(&pk::container_content(1, self.inventory_state, &view)).await
+    }
+}
+
+/// How long ago, in the words of a chest's title bar.
+fn ago(seconds: u64) -> String {
+    match seconds {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", seconds / 60),
+        3600..172_800 => format!("{} h ago", seconds / 3600),
+        _ => format!("{} days ago", seconds / 86_400),
     }
 }
 

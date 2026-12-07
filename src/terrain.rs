@@ -40,7 +40,7 @@ pub fn hashed_seed(world: &str) -> &str {
     world.rsplit('-').next().unwrap_or(world)
 }
 
-fn unix_millis() -> u64 {
+pub(crate) fn unix_millis() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 fn seconds(millis: u64) -> u32 {
@@ -162,7 +162,7 @@ enum Key {
 }
 
 /// A section update as single block updates, so each block keeps only its latest state.
-fn split_section(p: &Pkt) -> Option<Vec<Pkt>> {
+pub(crate) fn split_section(p: &Pkt) -> Option<Vec<Pkt>> {
     let mut r = Reader::new(p.body());
     let s = r.i64().ok()?;
     let (sx, sy, sz) = ((s >> 42) as i32, ((s << 44) >> 44) as i32, ((s << 22) >> 42) as i32);
@@ -396,6 +396,10 @@ impl Terrain {
     /// When the subject saw what is being applied: the tap's time if it sends one, else now. The
     /// tap's time runs on between its messages and is never later than our own clock, so a tap
     /// that goes quiet, or a fast clock over there, can't date things wrongly.
+    /// What time it is for the subject (unix milliseconds): the tap's clock, or ours without one.
+    pub fn now(&self) -> u64 {
+        self.stamp()
+    }
     fn stamp(&self) -> u64 {
         let now = unix_millis();
         self.clock.map_or(now, |(unix, heard)| {
