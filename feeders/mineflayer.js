@@ -470,7 +470,8 @@ module.exports = function start(
     if (typeof activity !== 'function') return undefined
     try {
       const line = activity(b)
-      return typeof line === 'string' && line.trim() ? line.trim().slice(0, 80) : undefined
+      // cut by characters: half of a surrogate pair would make the whole frame unreadable
+      return typeof line === 'string' && line.trim() ? Array.from(line.trim()).slice(0, 80).join('') : undefined
     } catch {
       return undefined
     }

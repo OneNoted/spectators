@@ -33,6 +33,10 @@ impl Session {
     /// Standing in a gate: off to its feed, if it's live and you're allowed.
     async fn enter_gate(&mut self, gate: layout::Gate) -> Result<()> {
         let feed = self.hub.feeds[gate.slot].clone();
+        if !feed.world_ready() {
+            // a dark gate is only a doorway, for anyone
+            return self.hint_now(Text::new(format!("{} is offline", feed.label())).color("gray")).await;
+        }
         if self.standing == Standing::Pending {
             // set them back down on the plaza, facing the middle
             let out = gate.front(2.5);
@@ -41,10 +45,6 @@ impl Session {
             self.input(Input::Move(out));
             self.send(&out.sound(sound::ENDERMAN_TELEPORT, 0.5, 1.2)).await?;
             return self.hint_now(Text::new("someone has to let you in first").color("gray")).await;
-        }
-        if !feed.world_ready() {
-            // a dark gate is only a doorway
-            return self.hint_now(Text::new(format!("{} is offline", feed.label())).color("gray")).await;
         }
         self.feed = feed;
         self.lingering = false;
@@ -60,7 +60,9 @@ impl Session {
         for gate in layout::gates(now.len()) {
             let (was, new) = (&self.plaques[gate.slot], &now[gate.slot]);
             out.extend(lobby::gate_update(&gate, was, new));
-            if new.live && !was.live && self.at_gate == Some(gate.slot) {
+            // Whoever stands in a live gate goes through. This is not only for a gate that just lit
+            // up: a feed can drop and return between two looks, with someone stepping in meanwhile.
+            if new.live && self.at_gate == Some(gate.slot) {
                 lit = Some(gate);
             }
         }

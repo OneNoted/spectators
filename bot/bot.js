@@ -645,10 +645,22 @@ const DOING = {
   diamonds: () => 'looking for diamonds',
   surface: () => 'heading for the surface'
 }
+// The watched jobs the autopilot (or an operator) starts, by the name they run under.
+const WORKING = {
+  coal: 'mining coal',
+  ore: 'mining ore',
+  supply: 'restocking at the farm',
+  'light-all': 'lighting up the area',
+  recover: 'going back for its gear',
+  spawners: 'clearing spawners'
+}
 function activity() {
-  if (!task) return null
-  const [verb, ...args] = task.name.split(' ')
-  return DOING[verb] ? DOING[verb](args) : task.name
+  if (task) {
+    const [verb, ...args] = task.name.split(' ')
+    return DOING[verb] ? DOING[verb](args) : task.name
+  }
+  const job = globalThis.J?.status?.()
+  return job && !job.done ? (WORKING[job.name] ?? job.name) : null
 }
 
 // ---------- commands ----------

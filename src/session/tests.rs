@@ -427,5 +427,33 @@ async fn someone_waiting_for_approval_is_turned_back_at_a_gate_and_told_little()
     c.command("menu").await?;
     assert!(!c.until(P::SYSTEM_CHAT).await?.0.contains(&P::START_CONFIGURATION));
     assert_eq!(stage.hub.connected(), ["friend (watching bot-a)", "stranger (waiting for approval)"]);
+
+    // A dark gate is a doorway for them as for anyone. When it lights up around them, out they go.
+    feed.on_feed_lost("the tap closed");
+    c.until(P::BLOCK_UPDATE).await?;
+    c.walk(gate.front(0.0)).await?;
+    let before = c.until_mention(P::SET_ACTION_BAR_TEXT, "bot-a is offline").await?;
+    assert!(!before.contains(&P::PLAYER_POSITION));
+    Stage::go_live(feed);
+    let (before, _) = c.until(P::PLAYER_POSITION).await?;
+    assert!(!before.contains(&P::START_CONFIGURATION));
+    c.until_mention(P::SET_ACTION_BAR_TEXT, "let you in").await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_gate_that_flickers_still_takes_whoever_stepped_into_it() -> Result<()> {
+    let stage = Stage::new(&["bot-a", "bot-b"])?;
+    let mut c = stage.join("viewer").await?;
+    c.arrive().await?;
+    // The feed drops, someone steps into its gate, and it is back before the hub has looked
+    // again: the gate never went dark on their client, and it still has to take them.
+    let (feed, gate) = (&stage.hub.feeds[0], layout::gates(2)[0]);
+    feed.on_feed_lost("the tap closed");
+    c.walk(gate.front(0.0)).await?;
+    c.until_mention(P::SET_ACTION_BAR_TEXT, "bot-a is offline").await?;
+    Stage::go_live(feed);
+    c.switch().await?;
+    assert_eq!(stage.hub.connected(), ["viewer (watching bot-a)"]);
     Ok(())
 }
