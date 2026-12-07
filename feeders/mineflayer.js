@@ -33,9 +33,12 @@ const T = {
   EQUIP: 11,
   OFFLINE: 12,
   INV: 13,
-  TIME: 14
+  TIME: 14,
+  CONTAINER: 15
 }
 const R = { SNAP_REQ: 0x81 }
+// Blocks whose window shows what is stored in them (not a crafting table or an anvil, whose slots are only a workspace).
+const STORES = /^(.*_)?(chest|shulker_box|furnace)$|^(barrel|smoker|hopper|dispenser|dropper|brewing_stand|lectern|crafter)$/
 const MAX_BACKLOG = 96 * 1024 * 1024
 const HISTORY_SLICE = 256 * 1024 // bytes of history written per step; the next step waits for the socket to drain
 
@@ -202,9 +205,157 @@ module.exports = function start(
       const now = Date.now()
       dateRecords(now)
       if (buf) sendPacket(meta.state === 'play' ? T.PLAY : T.CONF, buf, now)
-      trackInventory(meta.name, buf)
+      if (meta.state === 'play') {
+        try {
+          watchWindows(meta.name, data)
+        } catch (e) {
+          L('container error', e.message)
+        }
+      }
+      trackInventory(meta.name, buf, true)
     }
     client.on('packet', onPacket)
+
+    // ---------- the containers the bot opens ----------
+    // The server's open_window doesn't say which block the window belongs to, but the bot's own request
+    // just before it does. The server answers requests in order and acknowledges each by its sequence
+    // number once it is done with it, so a window that opens belongs to the oldest request to use a
+    // storage block that hasn't been acknowledged yet. This only listens: nothing is written for it.
+    const asked = [] // { seq, at, block, also, t }
+    let open = null // { id, menu, title, at, also, block, dim, size, slots, timer }
+    let early = null // a window's contents that arrived before its open_window
+    let parsed = null // { id, items }: the last window's stacks as the bot's own parser read them
+    let ChatMessage = null
+    try {
+      ChatMessage = require(require.resolve('prismarine-chat', { paths: [base] }))(b.registry)
+    } catch {}
+    const plain = (title) => {
+      try {
+        return ChatMessage ? ChatMessage.fromNotch(title).toString() : null
+      } catch {
+        return null
+      }
+    }
+    // The other half of a double chest: a left half's partner is clockwise of the way it faces.
+    function otherHalf(blk) {
+      const p = blk.getProperties ? blk.getProperties() : {}
+      if (p.type !== 'left' && p.type !== 'right') return null
+      const cw = { north: [1, 0], east: [0, 1], south: [-1, 0], west: [0, -1] }[p.facing]
+      if (!cw) return null
+      const s = p.type === 'left' ? 1 : -1
+      return [blk.position.x + cw[0] * s, blk.position.y, blk.position.z + cw[1] * s]
+    }
+    function noteUse(p) {
+      const l = p.location
+      const at = typeof l.floored === 'function' ? l : new b.entity.position.constructor(l.x, l.y, l.z)
+      const blk = b.blockAt(at)
+      if (!blk || !STORES.test(blk.name)) return
+      while (asked.length && Date.now() - asked[0].t > 10000) asked.shift()
+      asked.push({ seq: p.sequence, at: [at.x, at.y, at.z], block: blk.name, also: otherHalf(blk), t: Date.now() })
+    }
+    // What is packed inside the shulker boxes and bundles among some stacks, in all: [[item id, count]].
+    // The camera reads a stack's item and count but not its components, so this is told apart.
+    function packedIn(stacks) {
+      const totals = new Map()
+      const walk = (stack, depth) => {
+        for (const c of (stack && stack.components) || []) {
+          if (c.type !== 'container' && c.type !== 'bundle_contents') continue
+          const d = c.data
+          const inner = Array.isArray(d) ? d : (d && (d.contents || d.items)) || []
+          for (const x of inner) {
+            if (!x || !x.itemCount) continue
+            totals.set(x.itemId, (totals.get(x.itemId) || 0) + x.itemCount)
+            if (depth < 3) walk(x, depth + 1)
+          }
+        }
+      }
+      for (const s of stacks) walk(s, 0)
+      return totals.size ? [...totals] : undefined
+    }
+    function report() {
+      if (!open || !open.slots) return
+      clearTimeout(open.timer)
+      open.timer = null
+      let packed
+      try {
+        if (parsed && parsed.id === open.id) packed = packedIn(parsed.items.slice(0, open.slots.length))
+      } catch {}
+      send(T.CONTAINER, {
+        t: Date.now(),
+        at: open.at,
+        also: open.also || undefined,
+        block: open.block,
+        dim: open.dim,
+        menu: open.menu,
+        title: open.title || undefined,
+        size: open.size,
+        slots: open.slots.map((s) => s.toString('hex')),
+        packed
+      })
+    }
+    function closeOpen() {
+      if (open && open.timer) report()
+      open = null
+    }
+    function gotItems(id, slots) {
+      if (!open || open.id !== id) {
+        early = { id, slots, t: Date.now() }
+        return
+      }
+      // every window but a lectern's ends with the player's own 36 slots
+      open.size = slots.length
+      open.slots = slots.slice(0, slots.length > 36 ? slots.length - 36 : slots.length).map((s) => Buffer.from(s))
+      report()
+    }
+    function gotSlot(id, i, slot) {
+      if (!open || open.id !== id || !open.slots || i < 0 || i >= open.slots.length) return
+      open.slots[i] = Buffer.from(slot)
+      if (!open.timer) open.timer = setTimeout(report, 150)
+    }
+    function watchWindows(name, data) {
+      if (name === 'acknowledge_player_digging') {
+        while (asked.length && asked[0].seq <= data.sequenceId) asked.shift()
+      } else if (name === 'open_window') {
+        closeOpen()
+        const ask = asked.shift()
+        if (!ask) return
+        open = {
+          id: data.windowId,
+          menu: data.inventoryType,
+          title: plain(data.windowTitle),
+          at: ask.at,
+          also: ask.also,
+          block: ask.block,
+          dim: b.game && b.game.dimension,
+          slots: null,
+          timer: null
+        }
+        if (early && early.id === open.id && Date.now() - early.t < 2000) gotItems(early.id, early.slots)
+        early = null
+      } else if (name === 'window_items') {
+        if (data.windowId !== 0) parsed = { id: data.windowId, items: data.items.slice() }
+      } else if (name === 'set_slot') {
+        if (parsed && data.windowId === parsed.id && data.slot >= 0) parsed.items[data.slot] = data.item
+      } else if (name === 'close_window') {
+        if (open && data.windowId === open.id) closeOpen()
+      } else if (name === 'respawn' || name === 'login') {
+        asked.length = 0
+        closeOpen()
+      }
+    }
+    const origWrite = client.write
+    const tapWrite = function (name, params) {
+      try {
+        if (att === a && params) {
+          if (name === 'block_place' && params.location) noteUse(params)
+          else if (name === 'close_window' && open && params.windowId === open.id) closeOpen()
+        }
+      } catch (e) {
+        L('container error', e.message)
+      }
+      return origWrite.apply(this, arguments)
+    }
+    client.write = tapWrite
 
     let last = ''
     a.sendPose = (force) => {
@@ -271,7 +422,7 @@ module.exports = function start(
       if (n == null || i < n - 36 || i >= n) return -1
       return 9 + (i - (n - 36))
     }
-    function trackInventory(name, buf) {
+    function trackInventory(name, buf, live) {
       if (!buf) return
       try {
         let off = readVarInt(buf, 0).size
@@ -281,6 +432,8 @@ module.exports = function start(
           off += readVarInt(buf, off).size
           const slot = mapSlot(w.value, buf.readInt16BE(off))
           off += 2
+          const i = buf.readInt16BE(off - 2)
+          if (live && w.value !== 0) gotSlot(w.value, i, buf.subarray(off))
           if (slot < 0) return
           proto.read(buf, off, 'Slot')
           invRaw.set(slot, buf.subarray(off))
@@ -291,12 +444,15 @@ module.exports = function start(
           const n = readVarInt(buf, off)
           off += n.size
           winSize.set(w.value, n.value)
+          const all = []
           for (let i = 0; i < n.value; i++) {
             const sz = proto.read(buf, off, 'Slot').size
             const slot = mapSlot(w.value, i)
             if (slot >= 0) invRaw.set(slot, buf.subarray(off, off + sz))
+            all.push(buf.subarray(off, off + sz))
             off += sz
           }
+          if (live && w.value !== 0) gotItems(w.value, all)
         } else if (name === 'set_player_inventory') {
           const s = readVarInt(buf, off)
           off += s.size
@@ -388,6 +544,8 @@ module.exports = function start(
       b.off('message', onMessage)
       b.off('end', onEnd)
       if (b.swingArm !== origSwing) b.swingArm = origSwing
+      if (client.write === tapWrite) client.write = origWrite
+      if (open) clearTimeout(open.timer)
       clearInterval(statusTimer)
       clearInterval(equipTimer)
       if (att === a) {

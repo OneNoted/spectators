@@ -2,6 +2,7 @@
 
 use crate::access::{Access, Standing};
 use crate::config::Config;
+use crate::containers::{Container, Containers};
 use crate::lobby::Saved;
 use crate::protocol::crypto::ServerKey;
 use crate::protocol::ids::{PROTOCOL, VERSION_NAME};
@@ -101,6 +102,8 @@ pub struct Hub {
     /// One permit per connection that is still logging in.
     pub admission: Arc<tokio::sync::Semaphore>,
     pub verifications: Arc<tokio::sync::Semaphore>,
+    /// What the subjects found in the containers they opened.
+    pub containers: Arc<Containers>,
     pub saved: Arc<Mutex<Option<Saved>>>,
     archive: Option<Arc<Archive>>,
     favicon: String,
@@ -123,6 +126,7 @@ pub struct Feed {
     view_distance: i32,
     saved: Arc<Mutex<Option<Saved>>>,
     data_dir: std::path::PathBuf,
+    containers: Arc<Containers>,
 }
 
 impl Hub {
@@ -131,6 +135,7 @@ impl Hub {
         let saved = Arc::new(Mutex::new(Saved::load(&cfg.data_dir)));
         let notice_tx = broadcast::channel(256).0;
         let shared = crate::terrain::SharedChunks::default();
+        let containers = Arc::new(Containers::load(&cfg.data_dir));
         let feeds = (0..cfg.feeds.len().max(1))
             .map(|id| {
                 let config = cfg.feeds.get(id);
@@ -143,6 +148,7 @@ impl Hub {
                     view_distance: cfg.view_distance,
                     saved: saved.clone(),
                     data_dir: cfg.data_dir.clone(),
+                    containers: containers.clone(),
                     notice_tx: notice_tx.clone(),
                     world: Space::new(World::new(terrain), 1 << 16),
                     feed_tx: Mutex::new(None),
@@ -175,6 +181,7 @@ impl Hub {
             waiting: Space::new(Players::new(2), 4096),
             admission: Arc::new(tokio::sync::Semaphore::new(ADMISSIONS)),
             verifications: Arc::new(tokio::sync::Semaphore::new(4)),
+            containers,
             saved,
             archive,
             favicon: format!("data:image/png;base64,{}", STANDARD.encode(include_bytes!("../assets/server-icon.png"))),
@@ -325,7 +332,10 @@ impl Feed {
             Live::Drop => {}
             Live::Forward(p) => send(WorldEvent::Packet(p)),
             Live::Chunk(x, z) => send(WorldEvent::Chunk(x, z)),
-            Live::Patch(x, z, p) => send(WorldEvent::Patch(x, z, p)),
+            Live::Patch(x, z, p) => {
+                self.containers_changed(&w, &p);
+                send(WorldEvent::Patch(x, z, p));
+            }
             Live::Forgot(x, z) => send(WorldEvent::Forgot(x, z)),
             Live::Respawn { packets, dimension_changed } => {
                 packets.into_iter().for_each(|p| send(WorldEvent::Packet(p)));
@@ -452,6 +462,39 @@ impl Feed {
             let _ = self.world.events.send(WorldEvent::Inventory);
         }
     }
+    /// The subject opened a container: the tap says which block it was and what is inside.
+    pub fn on_container(&self, v: &serde_json::Value) {
+        let label = self.label(); // takes the world lock itself
+        let w = self.world.state();
+        let (Some(world), Some(subject)) = (w.terrain.world(), w.subject.as_ref()) else { return };
+        let dimension = spectators_archive::sanitize(&w.dimension);
+        let Some(c) = Container::from_frame(v, world, &dimension, &label, &subject.username, crate::terrain::unix_millis()) else {
+            tracing::debug!("a container frame that doesn't read: {v}");
+            return;
+        };
+        drop(w);
+        self.containers.record(c);
+    }
+    /// A container that is no longer where it was seen is forgotten.
+    fn containers_changed(&self, w: &World, p: &Pkt) {
+        use crate::protocol::ids::play as P;
+        if !matches!(p.id(), P::BLOCK_UPDATE | P::SECTION_BLOCKS_UPDATE) || self.containers.is_empty() {
+            return;
+        }
+        let Some(world) = w.terrain.world() else { return };
+        let (dimension, time, blocks) =
+            (spectators_archive::sanitize(&w.dimension), w.terrain.now(), spectators_atlas::blocks::Blocks::get());
+        let one = |p: &Pkt| {
+            let mut r = crate::protocol::codec::Reader::new(p.body());
+            let (Ok(v), Ok(state)) = (r.i64(), r.varint()) else { return };
+            let at = [(v >> 38) as i32, ((v << 52) >> 52) as i32, ((v << 26) >> 38) as i32];
+            self.containers.block_changed(world, &dimension, at, blocks.name(blocks.block_of(state as u32)), time);
+        };
+        match p.id() {
+            P::BLOCK_UPDATE => one(p),
+            _ => crate::terrain::split_section(p).unwrap_or_default().iter().for_each(one),
+        }
+    }
     pub fn on_positions(&self, v: &serde_json::Value) {
         let id = v["req"].as_u64().unwrap_or(0);
         let Some(request) = self.requests.lock().unwrap().remove(&id) else { return };
@@ -515,6 +558,7 @@ impl Hub {
                 ),
             }
         }
+        self.containers.save();
         if let Some(Err(e)) = self.archive.as_ref().map(|a| a.flush()) {
             tracing::warn!("flushing the archive: {e}");
         }

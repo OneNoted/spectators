@@ -1,6 +1,6 @@
 // Everything drawn on top of the terrain: grids, structures, markers, and who and what is there now.
 
-import type { Cell, Grid, Marker, Structure, Subject } from "./api";
+import type { Cell, Grid, Marker, Stored, Structure, Subject } from "./api";
 import { age, bounds, toScreen, type Camera, type Size } from "./camera";
 import type { Entity, EntityClass } from "./entities";
 
@@ -58,6 +58,9 @@ export interface Scene {
   markers: Marker[];
   subjects: Subject[];
   entities: Entity[];
+  /** Containers a subject has looked into, and how many of what is being searched for each holds. */
+  containers: Stored[];
+  holding: Map<Stored, number> | null;
   /** Unix seconds, for how long ago someone was last seen. */
   now: number;
   grid: Grid | null;
@@ -71,7 +74,8 @@ export type Hit =
   | { type: "marker"; item: Marker }
   | { type: "cell"; item: Cell }
   | { type: "subject"; item: Subject }
-  | { type: "entity"; item: Entity };
+  | { type: "entity"; item: Entity }
+  | { type: "container"; item: Stored };
 
 /** How each class of entity is drawn, bottom to top, and the scale (pixels per block) it appears from: a zoomed-out map stays a map. */
 const MARKS: Record<EntityClass, { colour: string; r: number; from: number; order: number }> = {
@@ -81,6 +85,9 @@ const MARKS: Record<EntityClass, { colour: string; r: number; from: number; orde
   monster: { colour: "#b3261e", r: 4.5, from: 1.5, order: 3 },
   player: { colour: "#f1e8cf", r: 6, from: 0, order: 4 },
 };
+
+/** Containers appear from this many pixels per block: up close they are furniture, from afar they are noise. */
+const CHESTS_FROM = 2;
 
 /** Canvas text can't read CSS variables, so the map's lettering face is repeated here. */
 const SERIF = '"Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", "URW Palladio L", P052, Georgia, serif';
@@ -119,6 +126,7 @@ export class Overlay {
     this.structures(s);
     this.markers(s);
     if (s.pin) this.pin(s, s.pin.x, s.pin.z, "#b3261e", s.pin.label, false);
+    this.containers(s);
     this.entities(s);
     for (const subject of s.subjects) this.subject(s, subject);
   }
@@ -272,6 +280,52 @@ export class Overlay {
       ctx.strokeText(text, px + 26, py - 20);
       ctx.fillStyle = INK;
       ctx.fillText(text, px + 26, py - 20);
+    }
+  }
+
+  /** A small chest where a subject has looked into a container. One that holds what is being searched for stands out at any zoom, with how many. */
+  private containers(s: Scene): void {
+    const { ctx } = this;
+    for (const c of s.containers) {
+      const count = s.holding?.get(c);
+      if (count === undefined && (s.holding || s.camera.scale < CHESTS_FROM)) continue;
+      const [px, py] = toScreen(s.camera, s.size, c.x + 0.5, c.z + 0.5);
+      if (px < -20 || py < -20 || px > s.size.w + 20 || py > s.size.h + 20) continue;
+      const chosen = s.selected?.type === "container" && s.selected.item === c;
+      const [w, h] = count === undefined ? [10, 8] : [13, 10.5];
+      ctx.beginPath();
+      ctx.roundRect(px - w / 2, py - h / 2, w, h, 1.5);
+      ctx.fillStyle = count === undefined ? "#a9793a" : "#e2c12f";
+      ctx.fill();
+      ctx.lineWidth = 1.25;
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = INK;
+      ctx.stroke();
+      // the lid's edge and the latch
+      ctx.beginPath();
+      ctx.moveTo(px - w / 2, py - h / 6);
+      ctx.lineTo(px + w / 2, py - h / 6);
+      ctx.moveTo(px, py - h / 6);
+      ctx.lineTo(px, py + h / 8);
+      ctx.stroke();
+      if (chosen) {
+        ctx.beginPath();
+        ctx.roundRect(px - w / 2 - 3.5, py - h / 2 - 3.5, w + 7, h + 7, 3);
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = PAPER;
+        ctx.stroke();
+      }
+      if (count !== undefined) {
+        const text = count.toLocaleString("en-US");
+        ctx.font = `600 13px ${SERIF}`;
+        ctx.textBaseline = "middle";
+        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = "rgba(43, 33, 24, 0.9)";
+        ctx.strokeText(text, px + 11, py);
+        ctx.fillStyle = PAPER;
+        ctx.fillText(text, px + 11, py);
+      }
+      this.hits.push({ x: px, y: py, r: 9, hit: { type: "container", item: c } });
     }
   }
 

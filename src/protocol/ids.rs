@@ -146,6 +146,7 @@ pub mod serverbound {
         pub const PLAYER_INPUT: i32 = 43;
         pub const PUNCH: i32 = 46;
         pub const TELEPORT_TO_ENTITY: i32 = 64;
+        pub const USE_ITEM_ON: i32 = 66;
     }
 }
 

@@ -9,6 +9,7 @@
 
 mod access;
 mod config;
+mod containers;
 mod control;
 mod feed;
 mod hub;
@@ -142,6 +143,17 @@ async fn run(cfg: config::Config) -> Result<()> {
         tasks.vital(format!("{name}'s clock"), feed.clone().ticker());
     }
     tasks.vital("the lobby", lobby::ticker(hub.clone()));
+    {
+        let containers = hub.containers.clone();
+        tasks.optional("the container record", async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(5));
+            loop {
+                tick.tick().await;
+                let containers = containers.clone();
+                let _ = tokio::task::spawn_blocking(move || containers.save()).await;
+            }
+        });
+    }
     let socket = cfg.control_socket.clone().unwrap_or_else(config::default_socket);
     {
         let hub = hub.clone();
