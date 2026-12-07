@@ -119,9 +119,37 @@ Measured on a desktop with a mining bot on a busy server as the subject and thre
 | Memory | about 20 MB resident |
 | Bandwidth per spectator | about 3 MiB of initial terrain, then live packets only |
 | Tap overhead in the subject | negligible: event-loop delay p99 5 ms, no stalls on joins |
-| Terrain cache on disk | about 4 MB per 500 chunks |
+| World archive on disk | about 6.5 KB per chunk |
 
 Each packet is compressed once and shared by every spectator, so extra spectators cost little. There's no hosted part and nothing to pay for.
+
+### At a million chunks
+
+Two synthetic benchmarks build a world of 1,000,000 chunks (1024 region files) on one desktop NVMe drive. Run them with `cargo run --release -p spectators-archive --example bench` and `mise run map:bench`.
+
+| Archive, 6.5 KB payloads, fsync on | |
+|---|---|
+| Ingest until durable | 29,000 chunks/s (190 MB/s) |
+| Disk | 6,551 bytes per chunk, 0.7% over the payload |
+| Open the archive and read the first chunk | 0.2 ms (nothing is scanned at startup) |
+| Random chunk read from disk, payload cache off | p50 53 µs, p99 99 µs |
+| The same after closing and reopening the archive | p50 9 µs, p99 17 µs |
+| "Is this chunk stored?" | 5 million lookups/s |
+| Rewrite 20% of the chunks and patch another 20% | 5 s, 11 region compactions |
+
+| Archive and map index together, small synthetic chunks | |
+|---|---|
+| Ingest, decode, index and draw tiles | 14,500 chunks/s end to end |
+| Index (places, coverage, tile versions) | 1.5 MB |
+| Map tiles, all eight zoom levels | 580 MB in 1376 files |
+| Structures nearest a point | p50 1.2 ms, p99 1.6 ms |
+| Explore: nearest placement cells still worth visiting | p50 0.7 ms |
+| Placement grid, 40×40 cells | p50 1.4 ms |
+| Points of interest in a 2048-block box | p50 0.2 ms |
+| Read one tile | p50 0.01 ms |
+| Peak memory | 101 MB |
+
+A real feeder delivers at most a few hundred chunks a second, so the writer and the indexer idle almost all the time.
 
 ## Feed protocol
 
