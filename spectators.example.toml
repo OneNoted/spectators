@@ -32,7 +32,8 @@ addr = "127.0.0.1:25567"
 # control_panel = "127.0.0.1:3007"
 # script = "feeders/mineflayer.js"
 
-# To offer a lobby picker, replace [feed] (and [feed.inject]) with entries like these.
+# To watch several subjects, replace [feed] (and [feed.inject]) with entries like these: each gets
+# its own portal in the lobby, in this order.
 # Each tap needs a distinct address. A feed may have its own [feeds.inject].
 # [[feeds]]
 # name = "bot-a"

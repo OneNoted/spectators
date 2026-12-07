@@ -7,7 +7,9 @@ anyone's reading of the format.
   golden tests in `src/protocol/packets.rs` hold the Rust builders to them.
 - `Decode.java` decodes a captured session (`<state> <packet id> <hex>` per line, as written by a raw
   test client) with the vanilla codecs, rebuilding the synced registries from the capture's own
-  configuration packets, and reports any packet that doesn't decode cleanly.
+  configuration packets, and reports any packet that doesn't decode cleanly. The session tests
+  write such a capture when asked: `SPECTATORS_CAPTURE=capture.txt cargo test session:: -- --test-threads=1` records
+  everything their scripted clients are sent, the lobby included.
 
 `Placement.java` prints random-spread candidates and obfuscated seeds for the atlas golden tests.
 `AtlasChunk.java` emits their synthetic chunk packet body as hex (`CHUNK`), the same chunk with

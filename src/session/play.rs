@@ -4,7 +4,7 @@
 use super::{can_watch, Identity};
 use crate::access::Standing;
 use crate::hub::{Feed, Hub, Notice, WorldEvent, BOSS_BAR};
-use crate::lobby::{self, island};
+use crate::lobby::{self, layout, Plaque};
 use crate::net::{FrameReader, FrameWriter};
 use crate::protocol::codec::{split_id, Reader};
 use crate::protocol::ids::{config as C, play as P, serverbound::config as SC, serverbound::play as SP, sound};
@@ -103,6 +103,12 @@ pub(crate) struct Session {
     space_events: broadcast::Receiver<PlayerEvent>,
     /// Where the other watchers see you while you follow someone (your client stops reporting).
     shown_at: Option<Pose>,
+    /// The hub's gates as this client shows them.
+    pub(super) plaques: Vec<Plaque>,
+    /// The gate they're standing in.
+    pub(super) at_gate: Option<usize>,
+    /// The feed they were watching just before: back in the hub, they step out of its gate.
+    pub(super) came_from: Option<usize>,
 }
 
 async fn next_world_event(view: &mut Option<View>) -> Result<WorldEvent, broadcast::error::RecvError> {
@@ -123,6 +129,9 @@ impl Session {
         Session {
             space_events: hub.lobby.events.subscribe(),
             shown_at: None,
+            plaques: Vec::new(),
+            at_gate: None,
+            came_from: None,
             chat_times: Default::default(),
             feed: hub.feeds[0].clone(),
             lingering: hub.feeds.len() > 1,
@@ -249,6 +258,9 @@ impl Session {
                         self.stream_terrain().await?;
                         self.show_follower();
                     }
+                    if self.place == Place::Lobby && ticks.is_multiple_of(2) {
+                        self.refresh_hub().await?;
+                    }
                     if ticks.is_multiple_of(8) {
                         self.refresh_hint().await?;
                     }
@@ -291,6 +303,7 @@ impl Session {
             return Ok(());
         }
         self.warp_at = None;
+        self.came_from = (self.place == Place::World).then_some(self.feed.id);
         if self.view.is_some() {
             self.close_bundle().await?;
             self.send(&pk::set_camera(self.who.entity_id)).await?;
@@ -306,6 +319,7 @@ impl Session {
             space.leave(self.sid);
         }
         self.place = Place::Nowhere;
+        self.at_gate = None;
         self.shown_at = None;
         self.view = None;
         self.inventory_open = false;
@@ -368,7 +382,7 @@ impl Session {
             Place::Nowhere => None,
         }
     }
-    fn input(&self, input: Input) {
+    pub(super) fn input(&self, input: Input) {
         if let Some(space) = self.space() {
             space.input(self.sid, input);
         }
@@ -404,12 +418,20 @@ impl Session {
         self.lingering |= self.hub.feeds.len() > 1;
         let commands = self.command_tree(Place::Lobby);
         let back = self.hub.feeds.len() == 1 && self.lingering && self.feed.world_ready();
-        let Some(scene) = lobby::scene(&self.hub, &self.who, &self.registries, commands, back) else {
+        // Whoever comes back from a feed steps out of its gate.
+        let gates = layout::gates(self.hub.feeds.len());
+        let at = self.came_from.take().and_then(|feed| gates.get(feed)).map_or(lobby::SPAWN, |gate| gate.front(2.5));
+        self.plaques = lobby::plaques(&self.hub, can_watch(self.standing));
+        let Some(scene) = lobby::scene(&self.hub, &self.who, &self.registries, commands, back, at, &self.plaques) else {
             return self.kick(Text::new("The lobby isn't available right now.").color("yellow")).await;
         };
         self.send_all(&scene).await?;
-        self.pose = lobby::SPAWN;
+        self.pose = at;
         self.place = Place::Lobby;
+        if self.sidebar {
+            let board = self.hub_sidebar();
+            self.send_all(&board).await?;
+        }
         let space = self.space().expect("in the lobby");
         let (others, events) = space.enter(self.sid, &self.who, self.pose);
         self.space_events = events;
@@ -439,40 +461,6 @@ impl Session {
             self.warp_at = Some(Instant::now() + Duration::from_millis(800));
         }
         Ok(())
-    }
-
-    /// Walking into the portal: off to the subject, if they're around and you're allowed.
-    async fn enter_portal(&mut self) -> Result<()> {
-        if self.hub.feeds.len() > 1 && can_watch(self.standing) {
-            self.go_to(lobby::SPAWN).await?;
-            self.input(Input::Move(lobby::SPAWN));
-            return self.say(self.picker()).await;
-        }
-        let why = if self.standing == Standing::Pending {
-            Some(Text::new("someone has to let you in first").color("gray"))
-        } else if !self.feed.world_ready() {
-            Some(Text::new(format!("{} is offline", self.feed.subject_name())).color("gray"))
-        } else {
-            None
-        };
-        let Some(why) = why else {
-            self.lingering = false;
-            self.warp_at = Some(Instant::now() + Duration::from_millis(400));
-            return Ok(());
-        };
-        // bounce back out onto the plaza, facing the middle
-        let out = Pose {
-            x: f64::from(island::PORTAL_X) + 2.5,
-            y: f64::from(island::FLOOR) + 1.0,
-            z: 0.0,
-            yaw: -90.0,
-            pitch: 0.0,
-            on_ground: true,
-        };
-        self.go_to(out).await?;
-        self.input(Input::Move(out));
-        self.send(&out.sound(sound::ENDERMAN_TELEPORT, 0.5, 1.2)).await?;
-        self.hint_now(why).await
     }
 
     fn world_welcome(&self) -> Vec<Pkt> {
@@ -722,10 +710,10 @@ impl Session {
     async fn on_notice(&mut self, n: Notice) -> Result<bool> {
         match n {
             Notice::Chat(packet) if can_watch(self.standing) => self.send(&packet).await?,
-            Notice::WorldReady(_) | Notice::WorldGone(_)
-                if self.hub.feeds.len() > 1 && self.place == Place::Lobby && can_watch(self.standing) =>
-            {
-                self.say(self.picker()).await?;
+            // With several feeds the gates show who comes and goes; chat only says who is new.
+            Notice::WorldReady(id) if self.hub.feeds.len() > 1 && self.place == Place::Lobby && can_watch(self.standing) => {
+                let name = self.hub.feeds[id].label();
+                self.say(super::commands::live_note(&name)).await?;
             }
             Notice::WorldReady(id) if id == self.feed.id && self.place == Place::Lobby && can_watch(self.standing) => {
                 let name = self.feed.subject_name();
@@ -860,17 +848,14 @@ impl Session {
             Place::Lobby => {}
             _ => return Ok(()),
         }
-        if self.pose.y < island::VOID {
+        if self.pose.y < layout::VOID {
             self.pose = lobby::SPAWN;
             self.go_to(lobby::SPAWN).await?;
             self.send(&self.pose.sound(sound::MIRROR_MOVE, 0.6, 1.2)).await?;
             self.hint_now(Text::new("whoops").color("gray")).await?;
         }
         self.input(Input::Move(self.pose));
-        if island::in_portal(self.pose.x, self.pose.y, self.pose.z) && self.warp_at.is_none() {
-            self.enter_portal().await?;
-        }
-        Ok(())
+        self.walk_hub().await
     }
 
     async fn on_sneak(&mut self, sneaking: bool) -> Result<()> {

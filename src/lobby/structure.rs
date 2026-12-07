@@ -20,6 +20,12 @@ impl Structure {
         let section = self.sections.entry((x >> 4, y >> 4, z >> 4)).or_insert_with(|| Box::new([AIR; 4096]));
         section[(((y & 15) * 16 + (z & 15)) * 16 + (x & 15)) as usize] = block;
     }
+    /// The block at a spot (air where nothing was placed).
+    #[cfg(test)]
+    pub fn get(&self, (x, y, z): Pos) -> u32 {
+        let y = y - self.min_y;
+        self.sections.get(&(x >> 4, y >> 4, z >> 4)).map_or(AIR, |s| s[(((y & 15) * 16 + (z & 15)) * 16 + (x & 15)) as usize])
+    }
     /// Evenly spaced decorations around a center. The starting angle is in radians.
     pub fn ring(&mut self, (x, y, z): Pos, radius: f64, count: u32, start: f64, block: u32) {
         for step in 0..count {

@@ -1,0 +1,51 @@
+| The hub from above with five feeds, north up, one character per block column (its highest
+| block). Lines starting with `|` are notes; the rest is checked against the island by
+| `the_sketch_matches_the_island`, so a layout change shows up here in review.
+|
+|   #  a gate: an obsidian frame around a 2x3 portal, one per feed, in feed order from the left
+|   +  light blue paths: two rings, and a path from the outer ring to each gate
+|   O o  the centre (sea lantern, amethyst); the title and the spinning eye float above it
+|   . :  the pinwheel plaza; newcomers land between the lower `S S` and the south rim, facing north
+|   S  bounce pads      ,  the gallery the gates stand in      %  the rim      !  end rods
+|   =  stepping stones climbing east around the island to the lookout `L` (15 blocks up)
+|
+
+
+
+
+              %%%!%%%%!%%%
+            %%%,,,####,,,%%%
+           %,,,,,,,++,,,,,,,%
+         %%####,,,,++,,,,####%%LLL
+        %%,,++,,,,,++,,,,,++,,%L!L
+       %%,,,++,,++++++++,,++,,,LLL
+       %,,,,++++::::....++++,,,,% =
+      %#,,,,++::::::......++,,,,#%
+     %,#+++++:::::::.......+++++#,%=
+     %,#++++.:::::::......::++++#,%
+    %%,#,,+...:::++:.++..::::+,,#,%%
+    %,,,,,+....S+:::...+S::::+,,,,,%=
+    %,,,,+.....+::::...:+:::::+,,,,%
+    !,,,,+....+..:oooo:::+::::+,,,,!
+    %,,,,+....+..oOOOOo::+::::+,,,,% =
+    %,,,,+.......oOOOOo:::::::+,,,,%
+    %,,,,+:::::::oOOOOo.......+,,,,%
+    %,,,,+::::+::oOOOOo..+....+,,,,% =
+    !,,,,+::::+:::oooo:..+....+,,,,!
+    %,,,,+:::::+:...::::+.....+,,,,%
+    %,,,,,+::::S+...:::+S....+,,,,,%=
+    %%,,,,+::::..++.:++:::...+,,,,%%
+     %,,,,,+::......:::::::.+,,,,,% =
+     %,,,,,,+.......:::::::+,,,,,,%
+      %!,,,,,+......::::::+,,,,,!%
+       %,,,,,,++....::::++,,,,,,% =
+       %%,,,,,,,++++++++,,,,,,,%%
+        %%,,,,,,,,,,,,,,,,,,,,%%=
+         %%!,,,,,,,,,,,,,,,,!%%
+           %,,,,,,,,,,,,,,,,% =
+            %%%,,,,,,,,,,%%%
+              %%%!%%%%!%%%  =
+                         =
+                    = =
+
+

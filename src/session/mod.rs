@@ -2,6 +2,7 @@
 //! then the configuration/play loop in [`play`].
 
 mod commands;
+mod lobby;
 mod play;
 #[cfg(test)]
 mod tests;

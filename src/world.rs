@@ -60,6 +60,8 @@ pub struct Status {
     pub held: Option<String>,
     pub held_id: Option<String>,
     pub ping: Option<i64>,
+    /// What the subject is up to, in its tap's words: a short line for the lobby.
+    pub doing: Option<String>,
 }
 
 /// Where the subject sees every entity right now.

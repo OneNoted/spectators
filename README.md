@@ -40,9 +40,9 @@ Set `enabled` to `false` to turn it off. If you change the address, update `[fee
 | --- | --- |
 | `/follow` | Ride the subject's camera. Sneak to let go, or left-click any mob to follow it instead. |
 | `/inv` | Open the subject's live inventory: armor, offhand, main inventory and hotbar. |
-| `/status` | Toggle the sidebar showing health, food, position, dimension, held item and ping, with real game icons. |
+| `/status` | Toggle the sidebar: in a world, the subject's health, food, position, dimension, held item and ping, with real game icons; in the lobby, the list of feeds. |
 | Roam | Fly anywhere the subject has ever been. What it has loaded now is live; the rest comes from the [world archive](#the-world-archive), and the action bar says how old it is. |
-| Lobby | While the subject is offline, wait on a floating island in a frozen sunset. Walk, bounce on the slime pads, climb the parkour spiral, and bonk the other watchers. |
+| Lobby | A floating island in a frozen sunset with a portal for every feed. A lit portal takes you to its feed; the label over it says who is on the other side, how many are watching and what they are up to. A feed that is offline has a dark portal, and you can wait there for it. Bounce on the slime pads, climb the stepping stones to the lookout, and bonk the other watchers. |
 | Chat | Spectator chat stays among the spectators. |
 
 It also mirrors entities, block changes, sounds, particles, boss bars, scoreboards, the tab list and the locator bar, with the subject marked in aqua. With online mode on, real Mojang accounts and skins are used.
@@ -111,7 +111,7 @@ world = "survival"
 
 Set `BOT_SPECTATOR_PORT` separately in each mineflayer bot, or pass its port to the tap directly. A Fabric feeder uses the listen address in its own config. For control-panel injection, place `[feeds.inject]` beneath the corresponding entry with the same fields as `[feed.inject]`.
 
-With multiple feeds, viewers start on the island. Click a live name in chat, step into the portal to reopen the list, or run `/watch bot-a` from anywhere. Watchers on the same feed see each other's heads. A feed disconnect returns its viewers to the picker.
+With multiple feeds, viewers start on the island, where every feed has its own portal: in the order they are configured, from left to right as you arrive. Walk through a lit portal, click a live name in chat, or run `/watch bot-a` from anywhere. Watchers on the same feed see each other's heads. A feed disconnect returns its viewers to the island, in front of its portal. The island has portals for the first twelve feeds; any more are reached through the list.
 
 Use the same `world` for feeds watching the same server and a different value for each independent server. The archive groups observations by this name, the server's seed hash, and dimension. Full chunks replace older bases. Block changes from either feed survive an older base or an older change to the same block. Taps supply observation times, with arrival order breaking ties in memory. An archived snapshot takes precedence over a historical replay from the same second because the disk format stores whole seconds.
 
@@ -194,7 +194,7 @@ From the tap:
 | 2 `CONFIG` | A clientbound configuration packet, exact bytes (id + body). |
 | 3 `PLAY` | A clientbound play packet, exact bytes. |
 | 4 `POSE` | `f64 x, f64 y, f64 z, f32 yaw, f32 pitch, u8 on_ground`, sent when it changes. |
-| 5 `STATUS` | JSON `{health, food, x, y, z, dim, held, heldId, ping}`. |
+| 5 `STATUS` | JSON `{health, food, x, y, z, dim, held, heldId, ping, doing}`. `doing` is optional: a short line on what the subject is up to, shown over its portal in the lobby. |
 | 6 `CHAT` | JSON `{json, plain}`: a player chat line, already decoded. |
 | 7 `HISTORY_DONE` | The replay of everything from before the connection is complete. |
 | 8 `POSITIONS` | JSON `{req, bot: pose, entities: [{id, uuid, x, y, z, yaw, pitch, headYaw, onGround}]}`. |
@@ -229,7 +229,9 @@ Every packet spectators builds itself is pinned byte for byte by golden tests in
 
 ### Building a space
 
-The island design lives in `src/lobby/island.rs` and uses world coordinates. A structure is an ordinary function that takes a `&mut Structure` and an origin. For example, a lookout with a light on each corner:
+The island design lives in `src/lobby/island.rs` and uses world coordinates. Where things stand (the portals, the landing spot, the stepping stones) is worked out in `src/lobby/layout.rs`, and [`src/lobby/sketch.txt`](src/lobby/sketch.txt) shows the result from above; a test keeps that drawing true, so a change to the layout shows up in it. `cargo test hub_sketches -- --ignored --nocapture` draws the island for other numbers of feeds.
+
+A structure is an ordinary function that takes a `&mut Structure` and an origin. For example, a lookout with a light on each corner:
 
 ```rust
 fn lookout(b: &mut Structure, (x, y, z): (i32, i32, i32)) {
@@ -243,11 +245,11 @@ fn lookout(b: &mut Structure, (x, y, z): (i32, i32, i32)) {
 ```
 
 To use it:
-- Call `lookout(&mut b, (4, FLOOR + 3, 0))` before `b.chunks(...)`, and use `b.ring(...)` for circular decoration.
+- Call `lookout(&mut b, (4, FLOOR + 3, 0))` in `island::build`, and use `b.ring(...)` for circular decoration.
 - Block constants live in `protocol/ids.rs`. To add a state, run `python3 tools/block-state.py /path/to/reports/blocks.json 'purpur_pillar[axis=x]'`.
-- The island fixture checks the complete packet stream, so an intentional redesign needs a new reviewed fixture.
+- The island fixture checks the complete packet stream, so an intentional redesign needs a new reviewed fixture, and a new sketch.
 
-Floating decorations are `Display::new(id, (x, y, z))` in `lobby/mod.rs`, using `display.text(caption, scale)` or `display.item(item, scale)`.
+Floating decorations are `Display::new(id, (x, y, z))` in `lobby/mod.rs`, using `display.text(caption, scale)` or `display.item(item, scale)`. What a portal says about its feed is a `Plaque`; each session compares the plaques its client is showing with the feeds twice a second and sends what changed, so anything added to a plaque stays current by itself.
 
 Each command in `session/commands.rs` declares its aliases, availability, completion source, help, optional menu button and handler:
 
@@ -277,7 +279,7 @@ src/
   hub.rs           shared state and events
   session/         a spectator: login, play loop, commands
   space.rs         space state, player membership and gameplay input
-  lobby/           the waiting island, structures and display entities
+  lobby/           the hub island: layout, portals and their labels, display entities
   access.rs        admins and approvals
   control.rs       the ctl socket
 crates/
