@@ -363,7 +363,7 @@ function renderPanel(): void {
             "div",
             { className: "kinds" },
             [...counts.entries()].map(([kind, n]) => {
-              const b = el("button", { className: "kind", title: `Show or hide ${label(kind)} on the map` }, [seal(kind), label(kind), el("span", { className: "n", textContent: String(n) })]);
+              const b = el("button", { className: "tag", title: `Show or hide ${label(kind)} on the map` }, [seal(kind), label(kind), el("span", { className: "n", textContent: String(n) })]);
               b.setAttribute("aria-pressed", String(!hiddenKinds.has(kind)));
               b.onclick = () => {
                 if (!hiddenKinds.delete(kind)) hiddenKinds.add(kind);

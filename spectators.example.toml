@@ -83,7 +83,7 @@ listen = "127.0.0.1:25568"
 # Block colours of your own, in the format of assets/palette.txt.
 # palette = "palette.txt"
 # Your own colours and typeface for the map: a folder with a theme.css that sets the map's CSS
-# variables (web/src/style.css lists them), and any fonts or images it refers to beside it.
+# variables (web/src/ui.css lists them), and any fonts or images it refers to beside it.
 # theme = "theme"
 # Draw players and subjects with their heads: a URL with {uuid} where the player's id goes, such as
 # the face endpoint of an NMSR skin renderer. Browsers fetch it themselves.

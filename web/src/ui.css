@@ -1,0 +1,341 @@
+/* The pieces every surface of the site is built from: the roles (colours, type, radius) and a
+   small set of primitives (panel, button, field, check, group, seg, tabs, tag, num, key). A page's
+   own stylesheet places them and adds what only it needs.
+
+   The chrome is built from a handful of roles (a ground, text, lines, one key colour for
+   whatever can be acted on, and a danger colour), each with a light and a dark value. The terrain
+   is the world's own colours and stays as it is in both themes; the marks drawn on it have their
+   own few colours, below. A site can restyle all of it without touching this file: see
+   `[map] theme` in the configuration. */
+
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#ffffff, #0f1114);
+  --bg-subtle: light-dark(#f1f2f4, #191b20);
+  --bg-raised: light-dark(#ffffff, #1b1e23);
+  --text: light-dark(#111318, #f4f5f7);
+  --text-muted: light-dark(#555a63, #b0b4bb);
+  --text-subtle: light-dark(#6f747d, #878c94);
+  --line: light-dark(#e2e4e8, #30343b);
+  --line-strong: light-dark(#8b9098, #878c94);
+  --key: light-dark(#2f6fed, #6aa5ff);
+  --on-key: light-dark(#ffffff, #0f1114);
+  --danger: light-dark(#d33c3c, #ff6b6b);
+  --shadow-overlay: 0 12px 32px -12px light-dark(rgb(15 17 20 / 0.3), rgb(0 0 0 / 0.7));
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --radius-2: 8px;
+  --gap: 12px;
+  /* The marks on the map (overlay.ts reads these): the same on any ground. */
+  --mark-ink: #0f1114;
+  --mark-paper: #f4f5f7;
+  --mark-subject: #6aa5ff;
+  --mark-player: #f4c542;
+  --mark-monster: #ff6b6b;
+  --mark-animal: #f4f5f7;
+  --mark-thing: #a3a7ae;
+  --mark-chest: #c9a36a;
+}
+[data-theme="light"] {
+  color-scheme: light;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  /* land nobody has seen, as gl.ts draws it */
+  background: #0f1114;
+  color: var(--text);
+  font: 14px/1.45 var(--font-sans);
+  -webkit-text-size-adjust: 100%;
+}
+
+#map {
+  position: fixed;
+  inset: 0;
+  touch-action: none;
+  cursor: grab;
+  outline: none;
+}
+#map.dragging {
+  cursor: grabbing;
+}
+#map.pointing {
+  cursor: pointer;
+}
+#map canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+#terrain {
+  image-rendering: pixelated;
+}
+#overlay {
+  pointer-events: none;
+}
+
+/* ---- panel: anything that floats over the map */
+.panel {
+  position: fixed;
+  background: var(--bg-raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-2);
+  box-shadow: var(--shadow-overlay);
+}
+/* ---- button: plain, .quiet (no edge until hovered), .primary (the one action), .danger */
+button,
+select,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+button {
+  background: var(--bg-subtle);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+button:hover {
+  border-color: var(--text-subtle);
+}
+button.quiet {
+  border-color: transparent;
+  background: none;
+  padding: 2px 6px;
+  color: var(--text-muted);
+}
+button.quiet:hover {
+  color: var(--text);
+  background: var(--bg-subtle);
+}
+button.primary {
+  background: var(--key);
+  border-color: var(--key);
+  color: var(--on-key);
+  font-weight: 600;
+}
+button.primary:hover {
+  filter: brightness(1.08);
+}
+button.danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+/* ---- field: text inputs, selects and text areas */
+input[type="search"],
+input:not([type]),
+input[type="number"],
+input[type="password"],
+textarea,
+select {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px 8px;
+  width: 100%;
+}
+input::placeholder {
+  color: var(--text-subtle);
+}
+
+/* ---- check: a checkbox or radio with its label, and optionally the mark it switches at the far end */
+input[type="radio"],
+input[type="checkbox"] {
+  accent-color: var(--key);
+  margin: 0 7px 0 0;
+}
+.check {
+  display: flex;
+  align-items: center;
+  padding: 2px 0;
+  cursor: pointer;
+}
+.check span:first-of-type {
+  order: 1;
+}
+
+/* ---- group: a set of checks or a segmented choice under one small heading */
+fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0 0 8px;
+}
+legend {
+  padding: 0;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+
+/* ---- seg: a segmented choice, radios drawn as one row of buttons */
+.seg {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  margin: 0 0 6px;
+}
+.seg label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 3px 0;
+  font-size: 12.5px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  position: relative;
+}
+.seg input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  margin: 0;
+  cursor: pointer;
+}
+.seg label:has(input:checked) {
+  border-color: var(--key);
+  color: var(--key);
+}
+.seg label:has(input:focus-visible) {
+  outline: 2px solid var(--key);
+  outline-offset: 2px;
+}
+
+/* ---- tabs */
+.tabs {
+  display: flex;
+  gap: 0;
+  margin-top: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.tabs button {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  padding: 4px 12px 5px;
+  margin-bottom: -1px;
+  color: var(--text-muted);
+}
+.tabs button:hover {
+  color: var(--text);
+}
+.tabs button[aria-selected="true"] {
+  border-bottom-color: var(--key);
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* ---- tag: a pill that names a kind; pressed or not when it is a switch */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px 2px 3px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: none;
+}
+.tag[aria-pressed="false"] {
+  opacity: 0.45;
+}
+
+/* ---- num: figures that line up */
+.tag .n,
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+
+/* ---- key: a mark as it is drawn on the map, for legends */
+/* the key: each row of "On the map" starts with the mark it switches, drawn as on the map */
+.key {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin: 0 0 0 auto;
+  order: 2;
+  display: grid;
+  place-items: center;
+}
+.key::before {
+  content: "";
+  display: block;
+  box-sizing: border-box;
+  border: 1px solid var(--mark-ink);
+}
+.key.subject::before {
+  width: 10px;
+  height: 12px;
+  border: 0;
+  background: var(--mark-subject);
+  clip-path: polygon(50% 0, 100% 100%, 50% 78%, 0 100%);
+}
+.key.player::before {
+  width: 11px;
+  height: 11px;
+  border: 2px solid var(--mark-ink);
+  border-radius: 50%;
+  background: radial-gradient(var(--mark-ink) 0 1.5px, var(--mark-player) 2px);
+}
+.key.monster::before {
+  width: 8px;
+  height: 8px;
+  background: var(--mark-monster);
+  rotate: 45deg;
+}
+.key.creature::before {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--mark-animal);
+}
+.key.thing::before {
+  width: 7px;
+  height: 7px;
+  background: var(--mark-thing);
+}
+.key.crate::before {
+  width: 11px;
+  height: 8px;
+  border-radius: 2px;
+  background: linear-gradient(var(--mark-chest) 0 34%, var(--mark-ink) 34% 46%, var(--mark-chest) 46%);
+}
+.key.below::before {
+  width: 8px;
+  height: 8px;
+  background: none;
+  border: 1.5px solid var(--mark-monster);
+  rotate: 45deg;
+}
+.key.place::before {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--mark-ink);
+  box-shadow: inset 0 0 0 1.5px var(--line-strong);
+}
+
+:focus-visible {
+  outline: 2px solid var(--key);
+  outline-offset: 2px;
+}
+[hidden] {
+  display: none !important;
+}
