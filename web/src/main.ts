@@ -4,7 +4,7 @@ import { Api, type ArchiveHealth, type Biome, type Blocks, type Carried, type Ce
 import { age, bounds, clampScale, formatHash, levelFor, parseHash, scaleBar, toWorld, zoomAt, type Camera, type Size } from "./camera";
 import { Entities, type Entity } from "./entities";
 import { Renderer, type GpuTile, type Layer } from "./gl";
-import { glyphPath, label, Overlay, sealColour, type Hit } from "./overlay";
+import { glyphPath, label, Overlay, restyle, sealColour, type Hit } from "./overlay";
 import { describeLight, TileStore, UNKNOWN } from "./tiles";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -14,7 +14,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLEl
   return node;
 };
 const fmt = (n: number): string => Math.round(n).toLocaleString("en-US");
-const BANNERS = ["#eb7254", "#ffdf80", "#47adb2", "#f2eddf", "#ffffff", "#19000b", "#7fb069", "#a070c8"];
+const BANNERS = ["#ff6b6b", "#f0932b", "#f4c542", "#4cb46a", "#6aa5ff", "#a583f0", "#f4f5f7", "#0f1114"];
 /** A choice the viewer made, kept in this browser. Storage may be off (a private window, an embed). */
 const recall = (key: string): string | null => {
   try {
@@ -35,13 +35,19 @@ const remember = (key: string, value: string): void => {
 
 /** Dark, light, or whichever the system asks for. Set before anything is drawn. */
 type Theme = "dark" | "light" | "system";
-const light = matchMedia("(prefers-color-scheme: light)");
 let theme: Theme = (["dark", "light", "system"] as const).find((t) => t === recall("spectators.theme")) ?? "system";
+/** Called with the theme in place: the marks on the map take their colours from it. */
+let themed = (): void => restyle();
 function applyTheme(): void {
-  document.documentElement.dataset.theme = theme === "system" ? (light.matches ? "light" : "dark") : theme;
+  if (theme === "system") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+  themed();
 }
 applyTheme();
-light.addEventListener("change", applyTheme);
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => themed());
+// a site's own theme and its typeface arrive after the page
+addEventListener("load", () => themed());
+void document.fonts?.ready.then(() => themed());
 for (const r of document.querySelectorAll<HTMLInputElement>('input[name="theme"]')) {
   r.checked = r.value === theme;
   r.onchange = () => {
@@ -118,6 +124,10 @@ const pin = (() => {
 
 const invalidate = (): void => {
   dirty = true;
+};
+themed = () => {
+  restyle();
+  invalidate();
 };
 const tiles = new TileStore<GpuTile>(api, renderer.upload, renderer.release, invalidate);
 

@@ -17,11 +17,9 @@ fn main() {
 
     println!("cargo:rerun-if-changed=web/dist");
     let dist = root.join("web/dist");
-    let built = ["index.html", "map.js", "map.css", "inter.woff2"].iter().all(|f| dist.join(f).is_file());
+    let built = ["index.html", "map.js", "map.css"].iter().all(|f| dist.join(f).is_file());
     let mut table = String::from("&[\n");
-    for (name, mime) in
-        [("index.html", "text/html; charset=utf-8"), ("map.js", "text/javascript"), ("map.css", "text/css"), ("inter.woff2", "font/woff2")]
-    {
+    for (name, mime) in [("index.html", "text/html; charset=utf-8"), ("map.js", "text/javascript"), ("map.css", "text/css")] {
         let path = if built {
             dist.join(name)
         } else if name == "index.html" {
