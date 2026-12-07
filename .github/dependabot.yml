@@ -1,0 +1,55 @@
+# One pull request a week per ecosystem for everything that should be safe (minor and patch
+# releases); major releases come one at a time, because they usually need code changes.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      cargo:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # The web map.
+  - package-ecosystem: bun
+    directory: /web
+    schedule:
+      interval: weekly
+    groups:
+      web:
+        update-types: [minor, patch]
+
+  # The bundled bot. Its Minecraft libraries are pinned to the versions bot/patches applies to
+  # (see bot/patches/README.md); they move by hand, together with the patches.
+  - package-ecosystem: npm
+    directory: /bot
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: minecraft-data
+      - dependency-name: minecraft-protocol
+      - dependency-name: mineflayer
+      - dependency-name: prismarine-chunk
+      - dependency-name: prismarine-physics
+    groups:
+      bot:
+        update-types: [minor, patch]
+
+  # The Fabric feeder. The Minecraft version is the protocol version the whole project speaks.
+  - package-ecosystem: gradle
+    directory: /feeders/fabric
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: com.mojang:minecraft
+    groups:
+      fabric:
+        update-types: [minor, patch]
