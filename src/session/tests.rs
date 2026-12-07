@@ -203,3 +203,47 @@ async fn viewers_pick_a_feed_in_the_lobby_and_return_there_when_it_drops() -> Re
     assert!(stage.hub.feeds.iter().all(|f| f.watchers.state().is_empty()));
     Ok(())
 }
+
+#[tokio::test]
+async fn right_clicking_a_container_shows_what_the_subject_last_saw_in_it() -> Result<()> {
+    let stage = Stage::new(&[])?;
+    let mut c = stage.join("viewer").await?;
+    c.until(C::FINISH_CONFIGURATION).await?;
+    c.finish().await?;
+    assert_eq!(c.next().await?.0, P::LOGIN);
+    c.command("menu").await?; // answered once the viewer has fully entered
+    c.until(P::SYSTEM_CHAT).await?;
+
+    // the subject opened a barrel: 27 slots of its own in a window of 63
+    let stone = pk::item_stack(1, 64).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let mut slots = vec!["00".to_string(); 27];
+    slots[4] = stone;
+    stage.hub.feeds[0]
+        .on_container(&json!({"t": 1000, "at": [3, 70, -2], "block": "barrel", "menu": 2, "size": 63, "title": "Barrel", "slots": slots}));
+
+    let use_on = |x: i32, y: i32, z: i32| {
+        let mut p = packet(S::play::USE_ITEM_ON);
+        p.put_varint(0);
+        p.put_i64(crate::protocol::codec::block_pos(x, y, z));
+        p.put_varint(1);
+        (0..3).for_each(|_| p.put_f32(0.5));
+        p.put_slice(&[0, 0]);
+        p.put_varint(7);
+        p
+    };
+    c.send(use_on(3, 71, -2)).await?; // some other block: nothing to show
+    c.send(use_on(3, 70, -2)).await?;
+    let (_, opened) = c.until(P::OPEN_SCREEN).await?;
+    assert!(mentions(&opened, "Barrel") && mentions(&opened, "bot"), "the title says what it is and who saw it");
+    let (id, body) = c.next().await?;
+    assert_eq!(id, P::CONTAINER_SET_CONTENT);
+    let mut r = crate::protocol::codec::Reader::new(&body);
+    assert_eq!((r.varint()?, r.varint()? > 0, r.varint()?), (1, true, 63), "the whole window, with the viewer's own empty slots");
+
+    // the view is read-only: a click is answered with the contents as they were
+    let mut click = packet(S::play::CONTAINER_CLICK);
+    click.put_varint(1);
+    c.send(click).await?;
+    assert_eq!(c.until(P::CONTAINER_SET_CONTENT).await?.0.iter().filter(|&&id| id == P::OPEN_SCREEN).count(), 0);
+    Ok(())
+}

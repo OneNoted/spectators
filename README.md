@@ -40,6 +40,7 @@ Set `enabled` to `false` to turn it off. If you change the address, update `[fee
 | --- | --- |
 | `/follow` | Ride the subject's camera. Sneak to let go, or left-click any mob to follow it instead. |
 | `/inv` | Open the subject's live inventory: armor, offhand, main inventory and hotbar. |
+| Right-click a chest | See what was in it the last time a subject looked inside, as a normal chest window whose title says how long ago that was and who looked. Nothing in it can be taken. |
 | `/status` | Toggle the sidebar showing health, food, position, dimension, held item and ping, with real game icons. |
 | Roam | Fly anywhere the subject has ever been. What it has loaded now is live; the rest comes from the [world archive](#the-world-archive), and the action bar says how old it is. |
 | Lobby | While the subject is offline, wait on a floating island in a frozen sunset. Walk, bounce on the slime pads, climb the parkour spiral, and bonk the other watchers. |
@@ -59,6 +60,7 @@ Open **http://127.0.0.1:25568** while the server runs.
 - **Explore.** Most structures generate on a grid: one candidate per cell, in a fixed corner of it (villages: one per 34×34 chunks, inside the first 26×26). The Explore tab draws that grid, shows how much of each cell's candidate area has been seen, and lists the nearest cells still worth a visit. Put the world seed in `[map] seed` and each cell shows the exact chunk instead.
 - **Feed positions.** Each feed has a named arrow in its current world and dimension. An offline feed stays at its last known position. Use the world and dimension selectors to explore other maps.
 - **Who's there.** Whatever a feed can see is on the map, live: other players as a ringed dot with their name, and from closer in monsters (red diamonds), animals and villagers (green dots), boats and minecarts (squares) and dropped items (small yellow dots). Feeds of the same world share one picture. A player who walks out of every feed's view stays where they were last seen, faded, with how long ago that was, for a day (or until the server restarts). The legend lists everyone in the world, search finds them by name, and *Follow* on a feed's card keeps the view on it. The layers panel turns players, creatures, and items and vehicles on or off. Positions are sent once a second, and only what changed.
+- **Containers.** The game only shows a chest's contents to whoever opens it, so the map remembers each look: every chest, barrel, shulker box, furnace, hopper and the like that a subject has opened is marked from close in, and a click lists what was in it and how long ago. Type an item into the search box (`leather`) to see where it is: on the subjects themselves, then in the containers, the most first, with what is packed inside shulker boxes counted too. The newest look wins whichever feed it came from, an ender chest belongs to its player wherever it was opened, and a container that gets broken is forgotten. The mineflayer tap reports containers; the Fabric feeder doesn't yet.
 - **Links and embedding.** The address bar always holds the current view (`#dimension/x/z/zoom`). Add `?pin=x,z,Label` to point at a spot, or `?embed` for a bare map to put in an iframe; *Copy embed code* writes the tag for you.
 
 The map listens on loopback. Whoever can reach it can see the whole stored world and who is in it, so think before exposing it. It only answers requests addressed to `localhost`, a loopback address or its own `listen` address; if you serve it under another name (a tunnel, a reverse proxy), list that name in `[map] allowed_hosts`. Pins can be edited from the same computer; set `[map] edit_token` to allow it from elsewhere.
@@ -204,6 +206,7 @@ From the tap:
 | 12 `OFFLINE` | JSON `{reason}`: the subject left. A new `HELLO` follows when it's back. |
 | 13 `INVENTORY` | JSON `{slots: [hex × 46]}` in player-window order. |
 | 14 `TIME` | `u64` unix milliseconds: when the subject received the packets that follow, until the next `TIME`. Optional. |
+| 15 `CONTAINER` | JSON `{t, at: [x, y, z], also?, block, dim, menu, title?, size, slots: [hex], packed?}`: a container window the subject has open, with the block it belongs to (`also` is the other half of a double chest), the container's own slots as raw item stacks, and `packed`, `[[item id, count]]` for everything inside the shulker boxes and bundles among them. Sent when the window's contents arrive and again when they change. Optional. |
 
 To the tap: `0x81` with JSON `{req}` asks for a `POSITIONS` reply. Joins use it to place every entity exactly where the subject sees it, in stream order.
 
