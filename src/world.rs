@@ -282,6 +282,20 @@ impl World {
     pub fn subject_id(&self) -> i32 {
         self.subject.as_ref().map_or(-1, |s| s.entity_id)
     }
+    /// Whether the subject is live in this world (see `terrain::world_key`) and dimension.
+    pub fn is_in(&self, world: &str, dimension: &str) -> bool {
+        self.ready && self.dimension == dimension && self.terrain.world().is_some_and(|w| &**w == world)
+    }
+    /// The world and dimension the subject is live in.
+    pub fn whereabouts(&self) -> Option<(std::sync::Arc<str>, String)> {
+        self.terrain.world().filter(|_| self.ready).map(|world| (world.clone(), self.dimension.clone()))
+    }
+    /// Whether the server shows this player on the subject's locator bar.
+    pub fn tracks_waypoint(&self, uuid: u128) -> bool {
+        let mut key = vec![1]; // identified by UUID
+        key.extend_from_slice(&uuid.to_be_bytes());
+        self.waypoints.contains_key(&key)
+    }
 
     fn clear_play(&mut self) {
         self.generation += 1;

@@ -2,9 +2,11 @@
 
 use super::play::{Camera, Place, Session};
 use crate::access::Standing;
+use crate::hub::Feed;
 use crate::protocol::packets::{self as pk, Command};
 use crate::protocol::{Pkt, Text};
 use anyhow::Result;
+use std::sync::Arc;
 
 pub(super) const SIDEBAR: &str = "spectators";
 
@@ -57,13 +59,13 @@ const COMMANDS: &[Entry] = &[
     command!(["free", "fly"], InWorld, None, "Fly around on your own (/free).", Some(("feather", "Free cam")), |s, _| s
         .release_camera()
         .await),
-    command!(["here", "goto", "tp"], InWorld, None, "Jump to right behind them (/here).", Some(("compass_00", "Go to")), |s, _| {
-        s.set_camera(Camera::Me).await?;
-        s.go_to_subject().await
-    }),
-    command!(["inv", "inventory"], InWorld, None, "What they're carrying (/inv).", Some(("bundle", "Inventory")), |s, _| s
-        .open_inventory()
+    command!(["here", "goto", "tp"], InWorld, Feed, "Jump to right behind them (/here).", Some(("compass_00", "Go to")), |s, name| s
+        .here(name)
         .await),
+    command!(["inv", "inventory"], InWorld, Feed, "What they're carrying (/inv).", Some(("bundle", "Inventory")), |s, name| s
+        .inventory(name)
+        .await),
+    command!(["hop", "next", "switch"], InWorld, Feed, "Switch to another subject, keeping your view.", None, |s, name| s.hop(name).await),
     command!(["status", "sidebar"], Everyone, None, "Show or hide the sidebar (/status).", Some(("map", "Sidebar")), |s, _| s
         .toggle_sidebar()
         .await),
@@ -120,6 +122,10 @@ impl Entry {
             }
         )
     }
+    /// What its button in the menu runs.
+    fn click(&self) -> String {
+        format!("/{}", self.names[0])
+    }
 }
 
 /// An icon followed by a label, clickable.
@@ -146,14 +152,29 @@ pub fn live_note(name: &str) -> Text {
         .then(button("ender_pearl", "Watch", &format!("/watch {name}"), "or walk through its portal"))
 }
 
-/// The controls, on one line.
-pub fn menu(name: &str, uuid: u128, standing: Standing, place: Place) -> Text {
+/// Another subject turned up in the world being watched.
+pub fn company_note(name: &str, uuid: u128) -> Text {
+    Text::empty()
+        .then(Text::head(uuid))
+        .then(Text::new(format!(" {name}")).color("white"))
+        .then(Text::new(" is in this world too   ").color("gray"))
+        .then(button("compass_00", "Go to", &format!("/here {name}"), "Fly over to them; you keep watching the same subject."))
+        .then(Text::new("   "))
+        .then(button("ender_pearl", "Hop", &format!("/hop {name}"), "Watch them instead (or punch them)."))
+}
+
+/// The controls, on one line. `hop` names the subject a hop would take you to.
+pub fn menu(name: &str, uuid: u128, standing: Standing, place: Place, hop: Option<String>) -> Text {
     let mut line = Text::empty().then(Text::head(uuid)).then(Text::new(format!(" {name}")).color("white"));
     for entry in COMMANDS.iter().filter(|e| e.offered(standing, place)) {
         if let Some((icon, label)) = entry.button {
             line.push(Text::new("   "));
-            line.push(button(icon, label, &entry.usage(), entry.help));
+            line.push(button(icon, label, &entry.click(), entry.help));
         }
+    }
+    if let Some(next) = hop.filter(|_| place == Place::World) {
+        line.push(Text::new("   "));
+        line.push(button("ender_pearl", &format!("Hop to {next}"), "/hop", "Watch them instead (/hop), keeping your view."));
     }
     line
 }
@@ -213,7 +234,8 @@ impl Session {
         pk::commands(&commands)
     }
     async fn show_menu(&mut self) -> Result<()> {
-        let mut line = menu(&self.subject_name(), self.feed.subject_uuid().unwrap_or(0), self.standing, self.place);
+        let hop = self.next_feed().map(|f| f.label());
+        let mut line = menu(&self.subject_name(), self.feed.subject_uuid().unwrap_or(0), self.standing, self.place, hop);
         for e in COMMANDS.iter().filter(|e| e.button.is_none() && e.offered(self.standing, self.place)) {
             line.push(Text::new(format!("\n{}  ", e.usage())).color("aqua"));
             line.push(Text::new(e.help).color("gray"));
@@ -301,6 +323,11 @@ impl Session {
         let Some(feed) = self.hub.feeds.iter().find(|f| f.label().eq_ignore_ascii_case(name)).cloned() else {
             return self.say(self.picker()).await;
         };
+        let following = self.view.as_ref().is_some_and(|v| v.camera == Camera::Subject);
+        self.switch_to(feed, following).await
+    }
+    /// Go and watch another feed, straight from where you are.
+    pub(super) async fn switch_to(&mut self, feed: Arc<Feed>, following: bool) -> Result<()> {
         if !feed.world_ready() {
             return self.say(Text::new(format!("{} is offline.", feed.label())).color("gray")).await;
         }
@@ -311,7 +338,61 @@ impl Session {
         self.came_from = None;
         self.feed = feed;
         self.lingering = false;
+        self.arrive_following = following;
         Ok(())
+    }
+    /// The live feed after the watched one, in the order they are configured.
+    pub(super) fn next_feed(&self) -> Option<Arc<Feed>> {
+        let feeds = &self.hub.feeds;
+        (1..feeds.len()).map(|step| &feeds[(self.feed.id + step) % feeds.len()]).find(|f| f.world_ready()).cloned()
+    }
+    fn feed_named(&self, name: &str) -> Option<Arc<Feed>> {
+        self.hub.feeds.iter().find(|f| f.label().eq_ignore_ascii_case(name)).cloned()
+    }
+    /// `/hop`: watch the next subject (or the named one) instead, with the view you have now.
+    async fn hop(&mut self, name: &str) -> Result<()> {
+        let target = if name.is_empty() { self.next_feed() } else { self.feed_named(name) };
+        match target {
+            Some(feed) => {
+                let following = self.view.as_ref().is_some_and(|v| v.camera == Camera::Subject);
+                self.switch_to(feed, following).await
+            }
+            None if name.is_empty() => self.say(Text::new("Nobody else is live right now.").color("gray")).await,
+            None => self.say(self.picker()).await,
+        }
+    }
+    /// `/here`: jump to right behind the watched subject, or behind another one in this world.
+    async fn here(&mut self, name: &str) -> Result<()> {
+        if name.is_empty() || self.feed.label().eq_ignore_ascii_case(name) {
+            self.set_camera(Camera::Me).await?;
+            return self.go_to_subject().await;
+        }
+        if let Some(pose) = self.companion_named(name).and_then(Self::companion_pose) {
+            self.set_camera(Camera::Me).await?;
+            return self.go_to(pose.behind()).await;
+        }
+        match self.feed_named(name).filter(|f| f.world_ready()) {
+            Some(feed) => {
+                let name = feed.label();
+                let line = Text::empty().then(Text::new(format!("{name} is somewhere else.   ")).color("gray")).then(button(
+                    "ender_pearl",
+                    "Hop",
+                    &format!("/hop {name}"),
+                    "Watch them instead.",
+                ));
+                self.say(line).await
+            }
+            None => self.say(self.picker()).await,
+        }
+    }
+    /// `/inv`: what the watched subject is carrying, or any other live one.
+    async fn inventory(&mut self, name: &str) -> Result<()> {
+        let feed = if name.is_empty() { Some(self.feed.clone()) } else { self.feed_named(name) };
+        match feed {
+            Some(feed) if feed.world_ready() => self.open_inventory(&feed).await,
+            Some(feed) => self.say(Text::new(format!("{} is offline.", feed.label())).color("gray")).await,
+            None => self.say(self.picker()).await,
+        }
     }
 
     /// `/world`, the portal, or the back button: leave the island for the subject's world.

@@ -42,9 +42,9 @@ impl Stage {
     }
     /// The feed's subject joins its server, and the tap has caught up.
     fn go_live(feed: &Feed) {
-        feed.on_hello(
-            &json!({"username": feed.name.as_deref().unwrap_or("bot"), "uuid": "00000000-0000-0000-0000-0000000000aa", "entityId": 7}),
-        );
+        // each feed's subject is its own player: bot-a is entity 7, bot-b is entity 8
+        let (uuid, entity) = (format!("00000000-0000-0000-0000-0000000000a{:x}", 10 + feed.id), 7 + feed.id as i32);
+        feed.on_hello(&json!({"username": feed.name.as_deref().unwrap_or("bot"), "uuid": uuid, "entityId": entity}));
         let mut registry = packet(C::REGISTRY_DATA);
         registry.put_string("minecraft:dimension_type");
         registry.put_varint(1);
@@ -52,7 +52,7 @@ impl Stage {
         registry.put_bool(false); // no data: the client's built-in overworld
         feed.on_config(registry.freeze());
         let mut login = packet(P::LOGIN);
-        login.put_i32(7);
+        login.put_i32(entity);
         login.put_bool(false);
         login.put_varint(1);
         login.put_string(OVERWORLD);
@@ -270,7 +270,7 @@ async fn viewers_pick_a_feed_in_the_lobby_and_return_there_when_it_drops() -> Re
     c.finish().await?;
     assert_eq!(c.next().await?.0, P::LOGIN);
     let (_, welcome) = c.until(P::SYSTEM_CHAT).await?;
-    assert!(mentions(&welcome, "bot-b") && !mentions(&welcome, "bot-a"));
+    assert!(mentions(&welcome, " bot-b") && mentions(&welcome, "Hop to bot-a"), "the menu is bot-b's, with a way over to bot-a");
     c.command("menu").await?; // answered once the viewer has fully entered
     c.until(P::SYSTEM_CHAT).await?;
     assert!(stage.hub.feeds[0].watchers.state().is_empty() && !stage.hub.feeds[1].watchers.state().is_empty());
@@ -305,7 +305,7 @@ async fn a_gate_takes_a_viewer_to_its_feed_and_sets_them_down_in_front_of_it() -
     c.walk(gate.front(0.0)).await?;
     c.switch().await?;
     let (_, welcome) = c.until(P::SYSTEM_CHAT).await?;
-    assert!(mentions(&welcome, "bot-b") && !mentions(&welcome, "bot-a"));
+    assert!(mentions(&welcome, " bot-b") && mentions(&welcome, "Hop to bot-a"), "the menu is bot-b's, with a way over to bot-a");
     c.command("menu").await?; // answered once the viewer has fully entered
     c.until(P::SYSTEM_CHAT).await?;
     assert_eq!(stage.hub.connected(), ["viewer (watching bot-b)"]);
@@ -599,5 +599,136 @@ async fn right_clicking_a_container_shows_what_the_subject_last_saw_in_it() -> R
     click.put_varint(1);
     c.send(click).await?;
     assert_eq!(c.until(P::CONTAINER_SET_CONTENT).await?.0.iter().filter(|&&id| id == P::OPEN_SCREEN).count(), 0);
+    Ok(())
+}
+
+/// A feed's subject stands here, with the chunk under it loaded.
+fn stand(feed: &Feed, x: f64, z: f64) {
+    feed.on_pose(Pose { x, y: 64.0, z, ..Default::default() });
+    feed.on_play(pk::chunk((x as i32) >> 4, (z as i32) >> 4, [None].into_iter(), 0).raw.clone());
+}
+/// The server tells a feed's subject that a block changed.
+fn set_block(feed: &Feed, x: i32, z: i32, state: i32) {
+    let mut p = packet(P::BLOCK_UPDATE);
+    p.put_i64(crate::protocol::codec::block_pos(x, 64, z));
+    p.put_varint(state);
+    feed.on_play(p.freeze());
+}
+/// The entity a packet is about, for the packets that start with one.
+fn entity(body: &[u8]) -> i32 {
+    Reader::new(body).varint().unwrap_or(-1)
+}
+/// Go from the hub to a feed, and read up to the last line of the world's welcome.
+async fn watch(c: &mut Client, feed: &str) -> Result<()> {
+    c.arrive().await?;
+    c.command(&format!("watch {feed}")).await?;
+    c.switch().await?;
+    c.until_mention(P::SYSTEM_CHAT, feed).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn subjects_in_one_world_are_shown_to_each_others_spectators() -> Result<()> {
+    let stage = Stage::new(&["bot-a", "bot-b"])?;
+    let (a, b) = (&stage.hub.feeds[0], &stage.hub.feeds[1]);
+    stand(a, 0.0, 0.0);
+    stand(b, 40.0, 0.0);
+    b.on_play(pk::chunk(0, 0, [None].into_iter(), 0).raw.clone()); // bot-b has bot-a's chunk loaded too
+
+    let mut c = stage.join("viewer").await?;
+    watch(&mut c, "bot-a").await?;
+    // bot-b is out of bot-a's sight: its player comes from its own feed, and so does its terrain
+    let arrival = c.through(P::LEVEL_CHUNK_WITH_LIGHT).await?;
+    assert!(arrival.iter().any(|(id, body)| *id == P::ADD_ENTITY && entity(body) == 8), "bot-b stands in the world");
+    assert_eq!(mentioning(&arrival, P::SYSTEM_CHAT, "/hop bot-b").len(), 1, "and the viewer is told how to get to it");
+    let mut chunks: Vec<_> = arrival.iter().filter(|(id, _)| *id == P::LEVEL_CHUNK_WITH_LIGHT).map(|(_, body)| body.slice(..8)).collect();
+    chunks.push(c.until(P::LEVEL_CHUNK_WITH_LIGHT).await?.1.slice(..8));
+    chunks.sort();
+    assert_eq!(chunks, [&[0, 0, 0, 0, 0, 0, 0, 0][..], &[0, 0, 0, 2, 0, 0, 0, 0]], "what either subject has loaded");
+
+    // A change where only bot-b is arrives from its feed. Where both are, bot-a's feed tells it
+    // once: the same change from bot-b's is left out.
+    set_block(b, 40, 0, 5);
+    assert_eq!(blocks_set(&c.through(P::BLOCK_UPDATE).await?), [5]);
+    set_block(b, 3, 3, 6);
+    set_block(a, 3, 3, 6);
+    set_block(b, 41, 0, 7);
+    let mut changes = c.through(P::BLOCK_UPDATE).await?;
+    changes.extend(c.through(P::BLOCK_UPDATE).await?);
+    assert_eq!(blocks_set(&changes), [6, 7]);
+
+    // bot-b walks: its feed moves the player we placed
+    b.on_pose(Pose { x: 41.0, y: 64.0, z: 0.0, ..Default::default() });
+    assert_eq!(entity(&c.until(P::TELEPORT_ENTITY).await?.1), 8);
+
+    // bot-b comes into bot-a's sight: the server's own player replaces ours, and bot-b's feed
+    // stops moving it. When it leaves again, ours is back.
+    a.on_play(pk::add_entity(8, 0xab, crate::protocol::ids::entity_type::PLAYER, 20.0, 64.0, 0.0, 0.0, 0.0).raw.clone());
+    let (before, real) = c.until(P::ADD_ENTITY).await?;
+    assert!(before.contains(&P::REMOVE_ENTITIES) && entity(&real) == 8);
+    b.on_pose(Pose { x: 21.0, y: 64.0, z: 0.0, ..Default::default() });
+    a.on_play(pk::remove_entities(&[8]).raw.clone());
+    let (before, ours) = c.until(P::ADD_ENTITY).await?;
+    assert!(before.contains(&P::REMOVE_ENTITIES) && !before.contains(&P::TELEPORT_ENTITY) && entity(&ours) == 8);
+
+    // bot-b goes offline: it leaves the world, and the viewer stays with bot-a
+    b.on_feed_lost("the tap closed");
+    let (_, gone) = c.until(P::REMOVE_ENTITIES).await?;
+    assert_eq!(Reader::new(&gone).varint().and(Reader::new(&gone[1..]).varint()), Ok(8));
+    c.command("menu").await?;
+    assert!(!c.until_mention(P::SYSTEM_CHAT, "bot-a").await?.contains(&P::START_CONFIGURATION));
+    assert_eq!(stage.hub.connected(), ["viewer (watching bot-a)"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_hop_goes_straight_to_the_next_subject_and_keeps_the_view() -> Result<()> {
+    let stage = Stage::new(&["bot-a", "bot-b"])?;
+    let mut c = stage.join("viewer").await?;
+    watch(&mut c, "bot-a").await?;
+
+    // riding bot-a's camera, hop: the viewer arrives riding bot-b's
+    c.command("follow").await?;
+    assert_eq!(entity(&c.until(P::SET_CAMERA).await?.1), 7);
+    c.command("hop").await?;
+    c.switch().await?;
+    assert_eq!(entity(&c.until(P::SET_CAMERA).await?.1), 8);
+    assert_eq!(stage.hub.connected(), ["viewer (watching bot-b)"]);
+
+    // punching another subject is a hop to it
+    let mut punch = packet(S::play::ATTACK);
+    punch.put_varint(7);
+    c.send(punch).await?;
+    c.switch().await?;
+    assert_eq!(entity(&c.until(P::SET_CAMERA).await?.1), 7);
+    assert_eq!(stage.hub.connected(), ["viewer (watching bot-a)"]);
+
+    // with nobody to hop to, the viewer stays where they are
+    stage.hub.feeds[1].on_feed_lost("the tap closed");
+    c.command("hop").await?;
+    assert!(!c.until_mention(P::SYSTEM_CHAT, "Nobody else").await?.contains(&P::START_CONFIGURATION));
+    Ok(())
+}
+
+#[tokio::test]
+async fn any_live_subjects_inventory_opens_from_where_the_viewer_is() -> Result<()> {
+    let stage = Stage::new(&["bot-a", "bot-b"])?;
+    let mut c = stage.join("viewer").await?;
+    watch(&mut c, "bot-a").await?;
+    c.command("menu").await?; // answered once the viewer has fully entered, bot-b's company included
+    c.until_mention(P::SYSTEM_CHAT, "/follow").await?;
+
+    let stone = pk::item_stack(1, 64).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let carrying = |n: usize| json!({"slots": (0..46).map(|i| if i < n { stone.clone() } else { "00".into() }).collect::<Vec<_>>()});
+    stage.hub.feeds[1].on_inventory(&carrying(1));
+    c.command("inv bot-b").await?;
+    let (_, opened) = c.until(P::OPEN_SCREEN).await?;
+    assert!(mentions(&opened, "bot-b") && !mentions(&opened, "bot-a"));
+    let (id, first) = c.next().await?;
+    assert_eq!(id, P::CONTAINER_SET_CONTENT);
+    // it is live: what bot-b picks up shows while the window is open
+    stage.hub.feeds[1].on_inventory(&carrying(12));
+    let (before, second) = c.until(P::CONTAINER_SET_CONTENT).await?;
+    assert!(!before.contains(&P::OPEN_SCREEN) && second.len() > first.len());
     Ok(())
 }

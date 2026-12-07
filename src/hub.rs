@@ -28,6 +28,10 @@ pub const BOSS_BAR: u128 = 0x5bec7a70_0000_4000_8000_000000000001;
 #[derive(Clone)]
 pub enum WorldEvent {
     Packet(Pkt),
+    /// A packet about the subject's own player: where it stands, what it wears, its arm, the block
+    /// it is breaking. Its spectators get it like any other; spectators of another subject in the
+    /// same world show this one with it, while their own subject doesn't see it.
+    Subject(Pkt),
     Chunk(i32, i32),
     Patch(i32, i32, Pkt),
     /// The subject unloaded this chunk; spectators keep it, as archived terrain.
@@ -330,6 +334,7 @@ impl Feed {
         };
         match w.apply_play(packet) {
             Live::Drop => {}
+            Live::Forward(p) if about_entity(&p, w.subject_id()) => send(WorldEvent::Subject(p)),
             Live::Forward(p) => send(WorldEvent::Packet(p)),
             Live::Chunk(x, z) => send(WorldEvent::Chunk(x, z)),
             Live::Patch(x, z, p) => {
@@ -387,11 +392,11 @@ impl Feed {
         let send = |e: WorldEvent| drop(self.world.events.send(e));
         let relocated = self.relocate.swap(false, Ordering::Relaxed);
         if relocated {
-            w.subject_entity(pose, s).into_iter().for_each(|p| send(WorldEvent::Packet(p)));
+            w.subject_entity(pose, s).into_iter().for_each(|p| send(WorldEvent::Subject(p)));
             send(WorldEvent::Relocate(pose));
         }
-        send(WorldEvent::Packet(pose.teleport(s.entity_id)));
-        send(WorldEvent::Packet(pk::rotate_head(s.entity_id, pose.yaw)));
+        send(WorldEvent::Subject(pose.teleport(s.entity_id)));
+        send(WorldEvent::Subject(pk::rotate_head(s.entity_id, pose.yaw)));
         let block = pose.block();
         if relocated || w.marker != Some(block) {
             let op = if relocated || w.marker.is_none() { waypoint::TRACK } else { waypoint::UPDATE };
@@ -426,7 +431,7 @@ impl Feed {
     pub fn on_swing(&self) {
         let w = self.world.state();
         if w.ready {
-            let _ = self.world.events.send(WorldEvent::Packet(pk::animate(w.subject_id(), 0)));
+            let _ = self.world.events.send(WorldEvent::Subject(pk::animate(w.subject_id(), 0)));
         }
     }
     pub fn on_dig(&self, v: &serde_json::Value) {
@@ -434,7 +439,7 @@ impl Feed {
         let w = self.world.state();
         if let Some(old) = dig.take().filter(|_| w.ready) {
             let (x, y, z) = old.pos;
-            let _ = self.world.events.send(WorldEvent::Packet(pk::block_destruction(w.subject_id(), x, y, z, 10)));
+            let _ = self.world.events.send(WorldEvent::Subject(pk::block_destruction(w.subject_id(), x, y, z, 10)));
         }
         if v.get("end").is_none() {
             let at = |k: &str| v[k].as_i64().unwrap_or(0) as i32;
@@ -451,7 +456,7 @@ impl Feed {
         let mut w = self.world.state();
         w.equipment = Some(slots);
         if let Some(p) = w.subject_equipment().filter(|_| w.ready) {
-            let _ = self.world.events.send(WorldEvent::Packet(p));
+            let _ = self.world.events.send(WorldEvent::Subject(p));
         }
     }
     pub fn on_inventory(&self, v: &serde_json::Value) {
@@ -534,7 +539,7 @@ impl Feed {
         let w = self.world.state();
         if w.ready {
             let (x, y, z) = d.pos;
-            let _ = self.world.events.send(WorldEvent::Packet(pk::block_destruction(w.subject_id(), x, y, z, stage as u8)));
+            let _ = self.world.events.send(WorldEvent::Subject(pk::block_destruction(w.subject_id(), x, y, z, stage as u8)));
         }
     }
     /// Chunks the subject has loaded right now.
@@ -677,6 +682,16 @@ impl Hub {
         })
         .to_string()
     }
+}
+
+/// Whether a packet the server sent describes this entity: the packets that say how a player
+/// looks and what it is doing, which all start with the entity's id.
+fn about_entity(p: &Pkt, entity: i32) -> bool {
+    use crate::protocol::ids::play as P;
+    matches!(
+        p.id(),
+        P::SET_ENTITY_DATA | P::UPDATE_ATTRIBUTES | P::UPDATE_MOB_EFFECT | P::REMOVE_MOB_EFFECT | P::ANIMATE | P::HURT_ANIMATION
+    ) && crate::protocol::codec::Reader::new(p.body()).varint() == Ok(entity)
 }
 
 fn hex_list(v: &serde_json::Value) -> Option<Vec<Bytes>> {

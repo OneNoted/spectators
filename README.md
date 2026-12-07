@@ -39,7 +39,9 @@ Set `enabled` to `false` to turn it off. If you change the address, update `[fee
 | In game | What happens |
 | --- | --- |
 | `/follow` | Ride the subject's camera. Sneak to let go, or left-click any mob to follow it instead. |
-| `/inv` | Open the subject's live inventory: armor, offhand, main inventory and hotbar. |
+| `/inv` | Open the subject's live inventory: armor, offhand, main inventory and hotbar. Nothing in it can be taken. `/inv bot-b` opens another live subject's from wherever you are. |
+| `/hop` | With several feeds: watch the next subject instead, straight from where you are and with the view you had (riding a camera, you arrive riding the next one). `/hop bot-b` picks one. Punching another subject does the same. |
+| `/here` | Jump to right behind the subject. `/here bot-b` flies you to another subject in the same world while you keep watching yours. |
 | Right-click a chest | See what was in it the last time a subject looked inside, as a normal chest window whose title says how long ago that was and who looked. Nothing in it can be taken. |
 | `/status` | Toggle the sidebar: in a world, the subject's health, food, position, dimension, held item and ping, with real game icons; in the lobby, the list of feeds. |
 | Roam | Fly anywhere the subject has ever been. What it has loaded now is live; the rest comes from the [world archive](#the-world-archive), and the action bar says how old it is. |
@@ -113,11 +115,20 @@ world = "survival"
 
 Set `BOT_SPECTATOR_PORT` separately in each mineflayer bot, or pass its port to the tap directly. A Fabric feeder uses the listen address in its own config. For control-panel injection, place `[feeds.inject]` beneath the corresponding entry with the same fields as `[feed.inject]`.
 
-With multiple feeds, viewers start on the island, where every feed has its own portal: in the order they are configured, from left to right as you arrive. Walk through a lit portal, click a live name in chat, or run `/watch bot-a` from anywhere. Watchers on the same feed see each other's heads. A feed disconnect returns its viewers to the island, in front of its portal. The island has portals for the first twelve feeds; any more are reached through the list.
+With multiple feeds, viewers start on the island, where every feed has its own portal: in the order they are configured, from left to right as you arrive. Walk through a lit portal, click a live name in chat, or run `/watch bot-a` from anywhere. From one feed, `/hop` goes straight to the next. Watchers on the same feed see each other's heads. A feed disconnect returns its viewers to the island, in front of its portal. The island has portals for the first twelve feeds; any more are reached through the list.
 
 The map beside a portal is four map items in glowing frames: 256 blocks across, a pixel a block, north up, drawn from the chunks the subject has loaded and redrawn every two seconds while someone is on the island. It follows the subject in strides of 64 blocks, so it holds still while they work in one place. When a feed goes offline its map stays as it was: where the subject was last seen. Only approved spectators are shown the maps.
 
 Use the same `world` for feeds watching the same server and a different value for each independent server. The archive groups observations by this name, the server's seed hash, and dimension. Full chunks replace older bases. Block changes from either feed survive an older base or an older change to the same block. Taps supply observation times, with arrival order breaking ties in memory. An archived snapshot takes precedence over a historical replay from the same second because the disk format stores whole seconds.
+
+#### Subjects in the same world
+
+Feeds whose subjects are in the same world and dimension share it. Watching one, you also see:
+
+- **the others' terrain, live.** What any of them has loaded is streamed as it changes, not from the archive. Where two have the same chunk loaded, the watched subject's feed is the one that tells you about it.
+- **the others themselves**: their player where they stand, moving, swinging and breaking blocks, with what they wear and hold, and a gold mark on the locator bar (unless the server already puts them there). While the watched subject can see another one, the server's own player is shown; out of its sight, the player is placed from the other feed. The vanilla spectator menu teleports to them, like `/here bot-b`.
+
+The mobs, players and sounds around another subject stay with its own feed: `/hop` takes you there. Subjects share a world when their feeds have the same `world` (or none), the server reports the same seed hash, and they are in the same dimension. That is only true to life on one server, so give feeds on different servers different `world` names.
 
 To keep an existing archive and its pins, leave `world` unset for feeds joining that world and keep your existing `[archive] world_id` setting. This also preserves a seed-only archive when no ID was configured. If upgrading a pre-archive `data/terrain` cache, list its original feed first.
 
@@ -284,7 +295,7 @@ src/
   terrain.rs       live chunks, and the hand-over to the world archive
   map/             the map index (tiles, places, coverage, pins), who's in view, and its HTTP server
   hub.rs           shared state and events
-  session/         a spectator: login, play loop, commands
+  session/         a spectator: login, play loop, commands, the other subjects in the world (shared.rs)
   space.rs         space state, player membership and gameplay input
   lobby/           the hub island: layout, portals and their labels, the maps beside them, display entities
   access.rs        admins and approvals
