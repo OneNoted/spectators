@@ -183,6 +183,11 @@ pub fn angle(deg: f32) -> u8 {
 }
 #[allow(clippy::too_many_arguments)]
 pub fn add_entity(id: i32, uuid: u128, kind: i32, x: f64, y: f64, z: f64, pitch: f32, yaw: f32) -> Pkt {
+    add_entity_with(id, uuid, kind, x, y, z, pitch, yaw, 0)
+}
+/// `add_entity` with the entity's own extra number: for something that hangs on a wall, the way it faces.
+#[allow(clippy::too_many_arguments)]
+pub fn add_entity_with(id: i32, uuid: u128, kind: i32, x: f64, y: f64, z: f64, pitch: f32, yaw: f32, data: i32) -> Pkt {
     let mut b = packet(play::ADD_ENTITY);
     b.put_varint(id);
     b.put_uuid(uuid);
@@ -194,7 +199,7 @@ pub fn add_entity(id: i32, uuid: u128, kind: i32, x: f64, y: f64, z: f64, pitch:
     b.put_u8(angle(pitch));
     b.put_u8(angle(yaw));
     b.put_u8(angle(yaw)); // head
-    b.put_varint(0);
+    b.put_varint(data);
     done(b)
 }
 pub fn teleport_entity(id: i32, x: f64, y: f64, z: f64, yaw: f32, pitch: f32, on_ground: bool) -> Pkt {
@@ -230,6 +235,7 @@ pub enum Data {
     Text(Text),
     Item(Bytes),
     Pose(i32),
+    Direction(i32),
     Vec3(f32, f32, f32),
     Quat(f32, f32, f32, f32),
 }
@@ -263,6 +269,10 @@ pub fn entity_data(id: i32, values: &[(u8, Data)]) -> Pkt {
                 b.put_varint(data::SER_POSE);
                 b.put_varint(*p);
             }
+            Data::Direction(d) => {
+                b.put_varint(data::SER_DIRECTION);
+                b.put_varint(*d);
+            }
             Data::Vec3(x, y, z) => {
                 b.put_varint(data::SER_VECTOR3);
                 [x, y, z].iter().for_each(|v| b.put_f32(**v));
@@ -284,6 +294,53 @@ pub fn item_stack(item: i32, count: i32) -> Bytes {
     b.put_varint(0);
     b.put_varint(0);
     b.freeze()
+}
+/// A filled map showing map `map`: the item with its one component, `map_id`.
+pub fn map_stack(map: i32) -> Bytes {
+    let mut b = BytesMut::new();
+    b.put_varint(1);
+    b.put_varint(ids::item::FILLED_MAP);
+    b.put_varint(1); // components added
+    b.put_varint(0); // components removed
+    b.put_varint(ids::COMPONENT_MAP_ID);
+    b.put_varint(map);
+    b.freeze()
+}
+/// Part of a map's picture: `colors` fills `width` columns from `x`, row by row from `y`.
+pub struct MapPatch<'a> {
+    pub x: u8,
+    pub y: u8,
+    pub width: u8,
+    pub colors: &'a [u8],
+}
+/// What a map shows. `marker` replaces the map's decorations with one player arrow (or none):
+/// its place in half pixels from the middle, and its turn in sixteenths. `patch` redraws part
+/// of the picture and leaves the rest as the client has it.
+pub fn map_item_data(map: i32, marker: Option<(i8, i8, u8)>, patch: Option<MapPatch>) -> Pkt {
+    let mut b = packet(play::MAP_ITEM_DATA);
+    b.put_varint(map);
+    b.put_u8(0); // scale: one pixel per block
+    b.put_bool(true); // locked: nothing in the lobby could redraw it anyway
+    b.put_bool(true); // decorations follow
+    b.put_varint(i32::from(marker.is_some()));
+    if let Some((x, y, turn)) = marker {
+        b.put_varint(ids::MAP_DECORATION_PLAYER);
+        b.put_i8(x);
+        b.put_i8(y);
+        b.put_u8(turn & 15);
+        b.put_bool(false); // no name
+    }
+    match patch.filter(|p| p.width > 0 && !p.colors.is_empty()) {
+        Some(p) => {
+            b.put_u8(p.width);
+            b.put_u8((p.colors.len() / usize::from(p.width)) as u8);
+            b.put_u8(p.x);
+            b.put_u8(p.y);
+            b.put_byte_array(p.colors);
+        }
+        None => b.put_u8(0),
+    }
+    done(b)
 }
 /// set_equipment from raw item stacks (slots: 0 main hand, 1 off hand, 2 feet, 3 legs, 4 chest, 5 head).
 pub fn set_equipment(id: i32, slots: &[(u8, Bytes)]) -> Option<Pkt> {
@@ -724,6 +781,21 @@ mod golden {
         );
         assert_eq!(h(&p), "6582a8d6b9071707019c0800001800080d28000000003f350481000000003f3504810801000901141601ffffd702000040ff");
         assert_eq!(h(&entity_data(1234, &[(SHARED_FLAGS, Data::Byte(2)), (POSE, Data::Pose(POSE_CROUCHING))])), "65d209000002061405ff");
+    }
+
+    #[test]
+    fn maps_on_the_wall() {
+        use crate::protocol::ids::{data::*, direction};
+        assert_eq!(
+            h(&add_entity_with(2000000004, U, entity_type::GLOW_ITEM_FRAME, 0.5, 101.0, 0.5, 0.0, 0.0, direction::SOUTH)),
+            "0184a8d6b907ac8d728b55314063baa55a2c16249f083d3fe000000000000040594000000000003fe00000000000000000000003"
+        );
+        let frame = [(HANGING_DIRECTION, Data::Direction(direction::SOUTH)), (FRAME_ITEM, Data::Item(map_stack(7)))];
+        assert_eq!(h(&entity_data(2000000004, &frame)), "6584a8d6b907080c03090701d60901003007ff");
+        let colors: Vec<u8> = (1..=12).collect();
+        let patch = MapPatch { x: 2, y: 1, width: 4, colors: &colors };
+        assert_eq!(h(&map_item_data(7, Some((-10, 20, 3)), Some(patch))), "34070001010100f6140300040302010c0102030405060708090a0b0c");
+        assert_eq!(h(&map_item_data(7, None, None)), "34070001010000");
     }
 
     #[test]

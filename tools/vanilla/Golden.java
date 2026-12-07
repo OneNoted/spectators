@@ -139,6 +139,25 @@ public class Golden {
       SynchedEntityData.DataValue.create(acc(Entity.class, "DATA_SHARED_FLAGS_ID"), (byte) 0x40))); } catch (Exception e) { throw new RuntimeException(e); } }, play);
     emit("entity_data_block", () -> { try { return new ClientboundSetEntityDataPacket(2000000003, List.of(
       SynchedEntityData.DataValue.create(acc(BD, "DATA_BLOCK_STATE_ID"), Blocks.AMETHYST_BLOCK.defaultBlockState()))); } catch (Exception e) { throw new RuntimeException(e); } }, play);
+    // the lobby's map wall: a filled map in a glow item frame, and the map's own data
+    Class<?> IF = net.minecraft.world.entity.decoration.ItemFrame.class, HE = net.minecraft.world.entity.decoration.HangingEntity.class;
+    var MAP7 = new net.minecraft.world.level.saveddata.maps.MapId(7);
+    emit("add_entity_glow_item_frame", () -> new ClientboundAddEntityPacket(2000000004, u, 0.5, 101.0, 0.5, 0f, 0f, EntityTypes.GLOW_ITEM_FRAME, Direction.SOUTH.get3DDataValue(), Vec3.ZERO, 0.0), play);
+    emit("entity_data_frame", () -> { try {
+      var map = new ItemStack(Items.FILLED_MAP); map.set(net.minecraft.core.component.DataComponents.MAP_ID, MAP7);
+      return new ClientboundSetEntityDataPacket(2000000004, List.of(
+        SynchedEntityData.DataValue.create(acc(HE, "DATA_DIRECTION"), Direction.SOUTH),
+        SynchedEntityData.DataValue.create(acc(IF, "DATA_ITEM"), map))); } catch (Exception e) { throw new RuntimeException(e); } }, play);
+    emit("map_item_data", () -> new ClientboundMapItemDataPacket(MAP7, (byte) 0, true,
+      Optional.of(List.of(new net.minecraft.world.level.saveddata.maps.MapDecoration(net.minecraft.world.level.saveddata.maps.MapDecorationTypes.PLAYER, (byte) -10, (byte) 20, (byte) 3, Optional.empty()))),
+      Optional.of(new net.minecraft.world.level.saveddata.maps.MapItemSavedData.MapPatch(2, 1, 4, 3, new byte[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}))), play);
+    emit("map_item_data_marker_only", () -> new ClientboundMapItemDataPacket(MAP7, (byte) 0, true, Optional.of(List.of()), Optional.empty()), play);
+    System.out.println("ACC HangingEntity.DATA_DIRECTION = " + acc(HE, "DATA_DIRECTION").id() + " ItemFrame.DATA_ITEM = " + acc(IF, "DATA_ITEM").id());
+    System.out.println("ID entity glow_item_frame=" + BuiltInRegistries.ENTITY_TYPE.getId(EntityTypes.GLOW_ITEM_FRAME) + " item filled_map=" + BuiltInRegistries.ITEM.getId(Items.FILLED_MAP)
+      + " serializer direction=" + EntityDataSerializers.getSerializedId(EntityDataSerializers.DIRECTION)
+      + " component map_id=" + BuiltInRegistries.DATA_COMPONENT_TYPE.getId(net.minecraft.core.component.DataComponents.MAP_ID)
+      + " south=" + Direction.SOUTH.get3DDataValue() + " north=" + Direction.NORTH.get3DDataValue() + " west=" + Direction.WEST.get3DDataValue() + " east=" + Direction.EAST.get3DDataValue());
+
     // ids of the accessors, for reference
     for (String[] p : new String[][]{{"Entity","DATA_SHARED_FLAGS_ID"},{"Display","DATA_TRANSFORMATION_INTERPOLATION_START_DELTA_TICKS_ID"},{"Display","DATA_SCALE_ID"},{"Display","DATA_LEFT_ROTATION_ID"},{"Display","DATA_BILLBOARD_RENDER_CONSTRAINTS_ID"},{"Display","DATA_BRIGHTNESS_OVERRIDE_ID"},{"Display","DATA_GLOW_COLOR_OVERRIDE_ID"},{"TextDisplay","DATA_TEXT_ID"},{"ItemDisplay","DATA_ITEM_STACK_ID"},{"BlockDisplay","DATA_BLOCK_STATE_ID"}}) {
       Class<?> c = switch (p[0]) { case "Entity" -> Entity.class; case "Display" -> D; case "TextDisplay" -> TD; case "ItemDisplay" -> ID; default -> BD; };

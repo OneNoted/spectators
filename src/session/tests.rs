@@ -458,6 +458,106 @@ async fn a_gate_that_flickers_still_takes_whoever_stepped_into_it() -> Result<()
     Ok(())
 }
 
+/// A `map_item_data` packet: which map (counted from the first gate's first), the arrow on it if
+/// there is one, and the part of the picture it redraws (its corner, its width and its colours).
+type MapData = (usize, Option<(i8, i8, u8)>, Option<((usize, usize), usize, Vec<u8>)>);
+fn map_data(body: &[u8]) -> Result<MapData> {
+    let mut r = Reader::new(body);
+    let map = usize::try_from(r.varint()? - 1_999_000_000)?;
+    ensure!((r.u8()?, r.bool()?, r.bool()?) == (0, true, true), "one pixel per block, locked, with its decorations");
+    let arrow = match r.varint()? {
+        0 => None,
+        1 => {
+            ensure!(r.varint()? == 0, "a player's arrow");
+            let arrow = (r.u8()? as i8, r.u8()? as i8, r.u8()?);
+            ensure!(!r.bool()?, "without a name");
+            Some(arrow)
+        }
+        n => anyhow::bail!("{n} arrows on one map"),
+    };
+    let patch = match r.u8()? {
+        0 => None,
+        width => {
+            let (height, x, y) = (r.u8()?, r.u8()?, r.u8()?);
+            let colors = r.byte_array()?.to_vec();
+            ensure!(colors.len() == usize::from(width) * usize::from(height));
+            Some(((usize::from(x), usize::from(y)), usize::from(width), colors))
+        }
+    };
+    ensure!(r.pos == body.len());
+    Ok((map, arrow, patch))
+}
+/// Lay the map packets in a run over the pictures a client holds (256 pixels square for each gate).
+fn redraw(pictures: &mut [Vec<u8>], packets: &[(i32, Bytes)]) -> Result<Vec<MapData>> {
+    let mut seen = Vec::new();
+    for (_, body) in packets.iter().filter(|(id, _)| *id == P::MAP_ITEM_DATA) {
+        let data = map_data(body)?;
+        if let (map, _, Some(((x, y), width, colors))) = &data {
+            let (left, top) = (map % 2 * 128 + x, map % 4 / 2 * 128 + y);
+            for (i, color) in colors.iter().enumerate() {
+                pictures[map / 4][(top + i / width) * 256 + left + i % width] = *color;
+            }
+        }
+        seen.push(data);
+    }
+    Ok(seen)
+}
+
+#[tokio::test]
+async fn the_maps_beside_the_gates_show_where_each_subject_is() -> Result<()> {
+    let stage = Stage::with(&["bot-a", "bot-b"], AccessConfig { require_approval: true, ..Default::default() })?;
+    stage.hub.access.approve("friend", 0, "test")?;
+    // bot-a's server has sent it some land (the hub's own island will do), and it stands on it.
+    let feed = &stage.hub.feeds[0];
+    lobby::island::chunks(-64, 24, 0, &[]).iter().for_each(|chunk| feed.on_play(chunk.raw.clone()));
+    let stand = |yaw: f32| Pose { x: 0.5, y: 101.0, z: 3.5, yaw, pitch: 0.0, on_ground: true };
+    feed.on_pose(stand(90.0));
+    let mut painter = lobby::maps::Painter::default();
+    painter.paint(feed);
+    let drawn = |feed: &Feed| feed.map.lock().unwrap().as_ref().map(|picture| picture.pixels.clone());
+    let land = drawn(feed).context("bot-a's map is drawn")?;
+    assert!(land.iter().filter(|p| **p != 0).count() > 700, "an island some thirty blocks across");
+    assert_eq!(drawn(&stage.hub.feeds[1]), None, "bot-b has no land yet");
+
+    // Someone who may watch finds four maps beside each gate: bot-a's land, with its arrow on the
+    // south-east map, and blank ones for bot-b.
+    let mut friend = stage.join("friend").await?;
+    let scene = friend.arrive().await?;
+    let mut held = vec![vec![0; 256 * 256]; 2];
+    let maps = redraw(&mut held, &scene)?;
+    assert_eq!(maps.iter().map(|(map, ..)| *map).collect::<Vec<_>>(), (0..8).collect::<Vec<_>>());
+    assert!(held[0] == land && held[1].iter().all(|p| *p == 0));
+    let arrows: Vec<_> = maps.iter().filter_map(|(map, arrow, _)| arrow.map(|a| (*map, a))).collect();
+    assert_eq!(arrows, [(3, (-127, -121, 4))]);
+
+    // The subject turns: only its arrow is sent again.
+    feed.on_pose(stand(180.0));
+    let (before, body) = friend.until(P::MAP_ITEM_DATA).await?;
+    assert_eq!(map_data(&body)?, (3, Some((-127, -121, 8)), None));
+    assert!(!before.contains(&P::ADD_ENTITY));
+
+    // A block goes up next to it: that pixel and the one south of it (now in its shade), no more.
+    feed.on_play(pk::block_update(-3, 101, 3, block::OBSIDIAN).raw.clone());
+    painter.paint(feed);
+    let changed = [(friend.until(P::MAP_ITEM_DATA).await?.1)].map(|body| (P::MAP_ITEM_DATA, body));
+    let sent = redraw(&mut held, &changed)?;
+    assert!(matches!(&sent[..], [(2, None, Some(((125, 3), 1, colors)))] if colors.len() == 2), "{sent:?}");
+    assert!(held[0] == drawn(feed).unwrap() && held[0] != land);
+
+    // The feed drops: the picture stays, as where it was last seen, and the arrow goes.
+    feed.on_feed_lost("the tap closed");
+    painter.paint(feed);
+    assert_eq!(map_data(&friend.until(P::MAP_ITEM_DATA).await?.1)?, (3, None, None));
+
+    // Someone still waiting to be let in is shown no maps at all.
+    let mut stranger = stage.join("stranger").await?;
+    let bare = stranger.arrive().await?;
+    assert!(bare.iter().all(|(id, _)| *id != P::MAP_ITEM_DATA));
+    let frames = |packets: &[(i32, Bytes)]| packets.iter().filter(|(id, _)| *id == P::ADD_ENTITY).count();
+    assert_eq!(frames(&scene), frames(&bare) + 8);
+    Ok(())
+}
+
 #[tokio::test]
 async fn right_clicking_a_container_shows_what_the_subject_last_saw_in_it() -> Result<()> {
     let stage = Stage::new(&[])?;

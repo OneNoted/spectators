@@ -163,6 +163,7 @@ pub mod entity_type {
     pub const PLAYER: i32 = 159;
     pub const TEXT_DISPLAY: i32 = 135;
     pub const ITEM_DISPLAY: i32 = 73;
+    pub const GLOW_ITEM_FRAME: i32 = 61;
 }
 
 pub mod sound {
@@ -177,6 +178,20 @@ pub mod sound {
 
 pub mod item {
     pub const ENDER_EYE: i32 = 1278;
+    pub const FILLED_MAP: i32 = 1238;
+}
+
+/// `minecraft:map_id` in the data component type registry.
+pub const COMPONENT_MAP_ID: i32 = 48;
+/// `minecraft:player` in the map decoration type registry: the white arrow.
+pub const MAP_DECORATION_PLAYER: i32 = 0;
+
+/// A horizontal direction, as the number entities and their data use for it.
+pub mod direction {
+    pub const NORTH: i32 = 2;
+    pub const SOUTH: i32 = 3;
+    pub const WEST: i32 = 4;
+    pub const EAST: i32 = 5;
 }
 
 pub mod block {
@@ -186,6 +201,7 @@ pub mod block {
     pub const GRASS_BLOCK: u32 = 9;
     pub const DIRT: u32 = 10;
     pub const OBSIDIAN: u32 = 4925;
+    pub const POLISHED_BLACKSTONE: u32 = 25599;
     /// `nether_portal[axis=x]`: the portal sheet runs along x.
     pub const NETHER_PORTAL_X: u32 = 8687;
     /// `nether_portal[axis=z]`: the portal sheet runs along z.
@@ -215,6 +231,9 @@ pub const ARG_STRING: i32 = 5;
 pub mod data {
     pub const SHARED_FLAGS: u8 = 0;
     pub const POSE: u8 = 6;
+    /// A hanging entity (an item frame): the way it faces, and what it holds.
+    pub const HANGING_DIRECTION: u8 = 8;
+    pub const FRAME_ITEM: u8 = 9;
     pub const INTERP_START: u8 = 8;
     pub const INTERP_DURATION: u8 = 9;
     pub const TRANSLATION: u8 = 11;
@@ -236,6 +255,7 @@ pub mod data {
     pub const SER_FLOAT: i32 = 3;
     pub const SER_COMPONENT: i32 = 5;
     pub const SER_ITEM: i32 = 7;
+    pub const SER_DIRECTION: i32 = 12;
     pub const SER_POSE: i32 = 20;
     pub const SER_VECTOR3: i32 = 39;
     pub const SER_QUATERNION: i32 = 40;
