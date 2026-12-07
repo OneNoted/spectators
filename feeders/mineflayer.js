@@ -33,7 +33,7 @@ const T = {
 }
 const R = { SNAP_REQ: 0x81 }
 const MAX_BACKLOG = 96 * 1024 * 1024
-const HISTORY_SLICE = 256 * 1024 // bytes of history written per event-loop turn
+const HISTORY_SLICE = 256 * 1024 // bytes of history written per step; the next step waits for the socket to drain
 
 /** Attach to the raw packet recorder. Returns { attach, close, port } for reconnects and reloads. */
 module.exports = function start(initialBot, { port = 25567, log = console.log, test = false } = {}) {
@@ -407,7 +407,9 @@ module.exports = function start(initialBot, { port = 25567, log = console.log, t
         rawWrite(frame(r.state === 'play' ? T.PLAY : T.CONF, buf))
         bytes += buf.length
       }
-      if (i < hist.length) return setImmediate(step)
+      // History is paced by the reader: a long session's log is far larger than MAX_BACKLOG, and writing
+      // it faster than the proxy takes it would only pile it up in memory until the proxy got dropped.
+      if (i < hist.length) return s.writableNeedDrain ? s.once('drain', step) : setImmediate(step)
       rawWrite(frame(T.HISTORY_DONE, null))
       for (const f of queue) rawWrite(f)
       queue = []
