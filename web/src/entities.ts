@@ -5,6 +5,8 @@
 export type EntityClass = "player" | "monster" | "creature" | "item" | "vehicle";
 export interface Entity {
   id: number;
+  /** A player's profile id; creatures and things come without one. */
+  uuid?: string | null;
   world: string;
   dimension: string;
   /** The entity type, like `zombie`. */

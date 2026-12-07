@@ -4,7 +4,7 @@ import { Api, type ArchiveHealth, type Biome, type Blocks, type Carried, type Ce
 import { age, bounds, clampScale, formatHash, levelFor, parseHash, scaleBar, toWorld, zoomAt, type Camera, type Size } from "./camera";
 import { Entities, type Entity } from "./entities";
 import { Renderer, type GpuTile, type Layer } from "./gl";
-import { glyphPath, label, Overlay, restyle, sealColour, type Hit } from "./overlay";
+import { glyphPath, headUrl, label, Overlay, restyle, sealColour, useHeads, type Hit } from "./overlay";
 import { describeLight, TileStore, UNKNOWN } from "./tiles";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -406,7 +406,15 @@ function markerRow(m: Marker): HTMLElement {
   return el("li", {}, [row(flag, m.label, m.note, far(m.x, m.z), () => select({ type: "marker", item: m }, true), selected?.type === "marker" && selected.item.id === m.id)]);
 }
 
-const who = (kind: string, away: boolean): HTMLElement => el("span", { className: `who ${kind}${away ? " away" : ""}` });
+/** Someone in the list: their head if heads are on, or the mark they have on the map. */
+const who = (kind: string, away: boolean, uuid?: string | null): HTMLElement => {
+  const url = headUrl(uuid);
+  const mark = el("span", { className: `who ${kind}${away ? " away" : ""}` });
+  if (!url) return mark;
+  const face = el("img", { className: `who face${away ? " away" : ""}`, src: url, alt: "", width: 16, height: 16 });
+  face.onerror = () => face.replaceWith(mark);
+  return face;
+};
 const elsewhere = (d: string): HTMLElement => el("span", { className: "far", textContent: label((world?.dimensions.find((x) => x.id === d)?.name ?? d).replace(/^minecraft:/, "").replace(/^the_/, "")) });
 const where = (p: { x: number; z: number; dimension: string }): HTMLElement => (p.dimension === dim ? far(p.x, p.z) : elsewhere(p.dimension));
 /** Go to something that may be in another dimension. */
@@ -436,7 +444,7 @@ function itemRows(q: string): HTMLElement[] {
     const { n, names } = has(k.items, q);
     if (!s || !n) continue;
     const hit: Hit = { type: "subject", item: s };
-    rows.push([Infinity, el("li", {}, [row(who("subject", !s.live), `${fmt(n)} ${several(names)}`, `carried by ${s.name}`, where(s), () => visit(hit))])]);
+    rows.push([Infinity, el("li", {}, [row(who("subject", !s.live, s.uuid), `${fmt(n)} ${several(names)}`, `carried by ${s.name}`, where(s), () => visit(hit))])]);
   }
   for (const [c, n] of holding ?? []) {
     const hit: Hit = { type: "container", item: c };
@@ -459,13 +467,13 @@ function peopleRows(q: string): HTMLElement[] {
   for (const s of subjects) {
     if (s.world !== world.id || (q && !s.name.toLowerCase().includes(q))) continue;
     const hit: Hit = { type: "subject", item: s };
-    rows.push(el("li", {}, [row(who("subject", !s.live), s.name, s.live ? "playing now" : "last seen here", where(s), () => visit(hit), selected?.type === "subject" && selected.item.name === s.name)]));
+    rows.push(el("li", {}, [row(who("subject", !s.live, s.uuid), s.name, s.live ? "playing now" : "last seen here", where(s), () => visit(hit), selected?.type === "subject" && selected.item.name === s.name)]));
   }
   for (const p of showPlayers ? entities.players(world.id, performance.now()) : []) {
     if (q && !(p.name ?? "").toLowerCase().includes(q)) continue;
     const hit: Hit = { type: "entity", item: p };
     const sub = p.left === null ? `with ${p.by}` : `seen ${age(Date.now() / 1000 - p.left)}`;
-    rows.push(el("li", {}, [row(who("player", p.left !== null), p.name ?? "player", sub, where(p), () => visit(hit), selected?.type === "entity" && selected.item === p)]));
+    rows.push(el("li", {}, [row(who("player", p.left !== null, p.uuid), p.name ?? "player", sub, where(p), () => visit(hit), selected?.type === "entity" && selected.item === p)]));
   }
   return rows;
 }
@@ -951,6 +959,7 @@ async function start(): Promise<void> {
     notice.hidden = false;
     return;
   }
+  useHeads(info.heads, invalidate);
   if (info.join && !embedded) {
     const address = info.join;
     $("join-address").textContent = address;
