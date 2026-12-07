@@ -11,6 +11,8 @@ use std::sync::{Arc, OnceLock};
 /// How long a player who left view stays on the map, and how many of them.
 const REMEMBERED_FOR: u32 = 24 * 3600;
 const REMEMBERED: usize = 256;
+/// Nothing in a world is farther from its middle than this (the world border's limit).
+const WORLD_EDGE: f64 = 30_000_000.0;
 
 /// An entity type's name and the class the map draws it as (`None`: never drawn), by protocol id.
 fn kind(id: i32) -> Option<(&'static str, &'static str)> {
@@ -82,6 +84,10 @@ impl Tracker {
         for view in views {
             for s in view.sightings {
                 let Some((kind, class)) = kind(s.kind) else { continue };
+                // a place outside the world is a packet read wrong, not somewhere to draw
+                if !s.at.iter().all(|v| v.is_finite() && v.abs() <= WORLD_EDGE) {
+                    continue;
+                }
                 let who = (view.world.clone(), s.uuid);
                 if subjects.contains(&who) {
                     continue;
@@ -213,6 +219,15 @@ mod tests {
         let mut seen: Vec<_> = scene.iter().map(|((_, uuid), e)| (*uuid, e.kind, &*e.by)).collect();
         seen.sort_unstable();
         assert_eq!(seen, [(3, "player", "bot-a"), (9, "zombie", "bot-b")]);
+    }
+
+    #[test]
+    fn what_is_nowhere_in_the_world_is_not_on_the_map() {
+        let mut t = Tracker::default();
+        let lost = [f64::INFINITY, f64::NAN, -9.3e18, 3.1e7].map(|x| player(x.to_bits() as u128, x));
+        let scene = t.settle(vec![view("bot-a", lost.into_iter().chain([player(1, 7.0)]).collect())], &nobody(), 100);
+        assert_eq!(scene.keys().map(|(_, uuid)| *uuid).collect::<Vec<_>>(), [1]);
+        assert!(t.settle(vec![view("bot-a", vec![])], &nobody(), 101).len() == 1, "and it isn't remembered as someone who left");
     }
 
     #[test]
