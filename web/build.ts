@@ -17,5 +17,7 @@ if (!result.success) {
   process.exit(1);
 }
 await cp(new URL("./src/index.html", import.meta.url).pathname, out + "index.html");
-await cp(new URL("./src/style.css", import.meta.url).pathname, out + "map.css");
+// one stylesheet: the pieces every page is built from, then the map page's own
+const sheets = await Promise.all(["./src/ui.css", "./src/map.css"].map((f) => Bun.file(new URL(f, import.meta.url).pathname).text()));
+await Bun.write(out + "map.css", sheets.join("\n"));
 console.log(`built ${result.outputs.map((o) => `${o.path.split("/").pop()} (${(o.size / 1024).toFixed(1)} KiB)`).join(", ")}`);

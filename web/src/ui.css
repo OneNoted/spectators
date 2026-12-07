@@ -1,0 +1,423 @@
+/* The pieces every page is built from: the roles (colour, type, space, shape) and a handful of
+   primitives. Pages ask for a role, never a raw colour, so one stylesheet is right on a dark and
+   on a light ground, and a site can make all of it its own from a `theme.css` that sets the same
+   names (see `[map] theme` in the configuration).
+
+   The ground is chosen on the root: data-theme="dark", "light", or "auto" for the reader's
+   system. Dark is what the page ships with. */
+
+:root {
+  color-scheme: dark;
+
+  /* ground, text and lines */
+  --bg: light-dark(#ffffff, #0f1114);
+  --bg-subtle: light-dark(#f1f2f4, #181a1e);
+  --bg-raised: light-dark(#ffffff, #22252a);
+  --bg-inverse: light-dark(#0f1114, #f4f5f7);
+  --text: light-dark(#0f1114, #f4f5f7);
+  --text-muted: light-dark(#4f545c, #b0b4bb);
+  --text-subtle: light-dark(#6b7078, #878c94);
+  --text-inverse: light-dark(#f4f5f7, #0f1114);
+  --line: light-dark(#e2e4e8, #33373d);
+  --line-strong: light-dark(#878c94, #878c94);
+  --focus: light-dark(#0f1114, #ffffff);
+
+  /* the key: the one colour for what is chosen or can be acted on */
+  --key: #6aa5ff;
+  --key-hover: #8dbbff;
+  --on-key: #0f1114;
+  --key-soft: light-dark(#e6f0ff, #10203f);
+  --key-line: light-dark(#b3d0ff, #27447c);
+  --key-text: light-dark(#1f5bd1, #a9cbff);
+
+  --danger: light-dark(#d33c3c, #ff6b6b);
+  --danger-soft: light-dark(#fde8e8, #3a1212);
+  --danger-text: light-dark(#b02a2a, #ffb3b3);
+
+  /* a shadow only under what floats above the page: a menu, a card, a dialog */
+  --shadow-overlay: 0 0 0 1px var(--line), 0 16px 40px -16px light-dark(rgb(15 17 20 / 0.3), rgb(0 0 0 / 0.7));
+
+  /* type: one family; size makes the hierarchy, and nothing is set smaller than --type-small */
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --type-small: 0.8125rem;
+  --type-ui: 0.9375rem;
+  --type-body: 1.0625rem;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-strong: 600;
+
+  /* space on a 4px base, and the corners: square shoulders for what holds, round ends for what acts */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --radius-1: 4px;
+  --radius-2: 8px;
+  --radius-3: 14px;
+  --radius-pill: 999px;
+
+  --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --duration-1: 120ms;
+  --duration-2: 220ms;
+}
+[data-theme="light"] {
+  color-scheme: light;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+}
+[data-theme="auto"] {
+  color-scheme: light dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--type-ui);
+  font-weight: var(--weight-regular);
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+}
+h1,
+h2,
+h3,
+h4,
+p,
+fieldset,
+menu {
+  margin: 0;
+}
+/* Headings are sentence case and never bold: a small one is medium weight, a large one regular. */
+h1,
+h2,
+h3,
+h4 {
+  font-size: var(--type-ui);
+  font-weight: var(--weight-medium);
+  line-height: 1.3;
+}
+button,
+select,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+strong,
+b {
+  font-weight: var(--weight-strong);
+}
+::selection {
+  background: var(--key);
+  color: var(--on-key);
+}
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+[hidden] {
+  display: none !important;
+}
+
+/* ---- text */
+.small {
+  font-size: var(--type-small);
+  line-height: 1.45;
+}
+.muted {
+  color: var(--text-muted);
+}
+/* figures that line up; numbers stay in the text face */
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- button: the round end belongs to things you can press */
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 2.75rem;
+  padding: 0 var(--space-5);
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: var(--key);
+  color: var(--on-key);
+  font-size: var(--type-ui);
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-1) var(--ease-out),
+    border-color var(--duration-1) var(--ease-out),
+    color var(--duration-1) var(--ease-out);
+}
+.button:hover {
+  background: var(--key-hover);
+}
+/* a second choice beside the main one */
+.button.quiet {
+  background: transparent;
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+.button.quiet:hover {
+  background: var(--bg-subtle);
+  border-color: var(--text);
+}
+/* an action inside a list or a card: no frame until it is pointed at */
+.button.plain {
+  background: transparent;
+  color: var(--text-muted);
+}
+.button.plain:hover {
+  background: var(--bg-subtle);
+  color: var(--text);
+}
+.button.danger {
+  background: transparent;
+  border-color: var(--danger);
+  color: var(--danger-text);
+}
+.button.danger:hover {
+  background: var(--danger-soft);
+}
+.button.compact {
+  min-height: 2rem;
+  padding: 0 var(--space-3);
+  font-size: var(--type-small);
+}
+/* only an icon: a circle */
+.button.icon {
+  width: 2.75rem;
+  padding: 0;
+}
+.button.icon.compact {
+  width: 2rem;
+}
+.button svg {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* over the map, where nothing around it is the page: its own ground and the shadow of what floats */
+.button.float {
+  background: var(--bg-raised);
+  color: var(--text);
+  box-shadow: var(--shadow-overlay);
+}
+.button.float:hover,
+.button.float[aria-expanded="true"] {
+  background: var(--bg-inverse);
+  color: var(--text-inverse);
+}
+
+/* ---- field: where something is typed or picked */
+.field {
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-2);
+  background: var(--bg-raised);
+  color: var(--text);
+  font-size: var(--type-ui);
+}
+textarea.field {
+  padding-block: var(--space-2);
+  line-height: 1.4;
+  resize: vertical;
+}
+.field::placeholder {
+  color: var(--text-subtle);
+}
+.field:hover {
+  border-color: var(--text);
+}
+.field.compact {
+  min-height: 2rem;
+  padding: 0 var(--space-2);
+  font-size: var(--type-small);
+}
+
+/* ---- tag: names a kind or a state. As a button it switches that kind on and off. */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  padding: 0.2em 0.7em;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: var(--type-small);
+  font-weight: var(--weight-medium);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+button.tag {
+  cursor: pointer;
+}
+button.tag:hover {
+  color: var(--text);
+}
+button.tag[aria-pressed="false"] {
+  background: transparent;
+  border-color: var(--line);
+  color: var(--text-subtle);
+}
+.tag.key {
+  background: var(--key-soft);
+  color: var(--key-text);
+}
+
+/* ---- panel: a hairline, not a shadow; `floating` is for the ones over the map */
+.panel {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-3);
+  background: var(--bg-raised);
+}
+.panel.floating {
+  border: 0;
+  box-shadow: var(--shadow-overlay);
+}
+
+/* ---- seg: one of a few, side by side (tabs, the ground). Holds buttons, or labels around radios. */
+.seg {
+  display: flex;
+  padding: 2px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+}
+.seg > * {
+  flex: 1;
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 1.75rem;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: none;
+  color: var(--text-muted);
+  font-size: var(--type-small);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.seg > *:hover {
+  color: var(--text);
+}
+.seg > [aria-selected="true"],
+.seg > :has(input:checked) {
+  background: var(--bg-inverse);
+  color: var(--text-inverse);
+}
+.seg input,
+.chips input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.seg > :has(input:focus-visible),
+.chips > :has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* ---- chips: one of several that don't fit in a row; they wrap */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+.chips > * {
+  position: relative;
+  padding: 0.25em 0.8em;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  color: var(--text-muted);
+  font-size: var(--type-small);
+  font-weight: var(--weight-medium);
+  line-height: 1.4;
+  cursor: pointer;
+}
+.chips > *:hover {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+.chips > :has(input:checked) {
+  border-color: var(--key-line);
+  background: var(--key-soft);
+  color: var(--key-text);
+}
+
+/* ---- check: a switch with its label, the box at the end of the row */
+.check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 2rem;
+  cursor: pointer;
+}
+.check > span {
+  flex: 1;
+}
+.check input {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  accent-color: var(--key);
+  cursor: pointer;
+}
+
+/* ---- group: a set of controls under a small heading */
+.group {
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.group > legend,
+.group > h2 {
+  padding: 0;
+  margin-bottom: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--type-small);
+  font-weight: var(--weight-medium);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

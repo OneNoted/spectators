@@ -113,8 +113,10 @@ pub struct MapConfig {
     /// stylesheet, and the fonts and images beside it are served under `theme/`.
     pub theme: Option<PathBuf>,
     /// Where a player's head comes from, as a picture: a URL with `{uuid}` in it, such as a skin
-    /// renderer's face endpoint. Players and subjects are then drawn with their heads. Browsers ask
-    /// that address directly, so it learns who looks at the map and which players are on it.
+    /// renderer's face endpoint. Players and subjects are then drawn with their heads, and creatures
+    /// with the face of a skin that looks like their kind (asked for by its texture id where the
+    /// uuid goes). Browsers ask that address directly, so it learns who looks at the map and which
+    /// players are on it.
     pub heads: Option<String>,
     /// The address spectators join in Minecraft, as they would type it. The map then says how to
     /// watch from the game. Leave it out when the cam isn't open to the map's visitors.

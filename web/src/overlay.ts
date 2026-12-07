@@ -3,6 +3,8 @@
 import type { Cell, Grid, Marker, Stored, Structure, Subject } from "./api";
 import { age, bounds, toScreen, type Camera, type Size } from "./camera";
 import type { Entity, EntityClass } from "./entities";
+import { gather } from "./gather";
+import { mobSkin } from "./mobs";
 
 /** Glyphs in a 16x16 box, drawn on a dark seal in the colour of where the structure belongs. */
 const GLYPHS: Record<string, string> = {
@@ -44,8 +46,9 @@ export function restyle(): void {
   }
   look.face = css.getPropertyValue("--font-sans").trim() || look.face;
 }
-/** Players' heads, as pictures from the address the server names (`[map] heads`). A head that
- * hasn't arrived, or never will, leaves the plain mark in its place. */
+/** Heads, as pictures from the address the server names (`[map] heads`): a player's from their
+ * uuid, a creature's from the skin that looks like it. One that hasn't arrived, or never will,
+ * leaves the plain mark in its place. */
 let headsFrom: string | null = null;
 let onHead = (): void => {};
 const heads = new Map<string, HTMLImageElement | null>();
@@ -54,36 +57,72 @@ export function useHeads(template: string | null, arrived: () => void): void {
   headsFrom = template;
   onHead = arrived;
 }
-/** The address of a player's head, if heads are on. */
-export const headUrl = (uuid: string | null | undefined): string | null => (headsFrom && uuid ? headsFrom.replace("{uuid}", encodeURIComponent(uuid)) : null);
-function head(uuid: string | null | undefined): HTMLImageElement | null {
-  const url = headUrl(uuid);
-  if (!url || !uuid) return null;
-  const known = heads.get(uuid);
+/** The address of the head for a player's uuid or a skin's texture id, if heads are on. */
+export const headUrl = (id: string | null | undefined): string | null => (headsFrom && id ? headsFrom.replace("{uuid}", encodeURIComponent(id)) : null);
+function head(id: string | null | undefined): HTMLImageElement | null {
+  const url = headUrl(id);
+  if (!url || !id) return null;
+  const known = heads.get(id);
   if (known !== undefined) return known?.complete && known.naturalWidth ? known : null;
   const img = new Image();
   img.onload = () => onHead();
-  img.onerror = () => heads.set(uuid, null);
+  img.onerror = () => heads.set(id, null);
   img.src = url;
-  heads.set(uuid, img);
+  heads.set(id, img);
   return null;
 }
-/** A head as a small square picture with a dark edge, and a ring when chosen. */
-function drawHead(ctx: CanvasRenderingContext2D, img: HTMLImageElement, px: number, py: number, side: number, ring: string | null): void {
+/** A head as a small square picture with a dark edge, and a ring around it when it is chosen or
+ * is one of the players being watched. Without the edge it is a ghost of a head: something under the ground. */
+function drawHead(ctx: CanvasRenderingContext2D, img: HTMLImageElement, px: number, py: number, side: number, ring: string | null = null, edge = true): void {
   const [x, y] = [Math.round(px - side / 2), Math.round(py - side / 2)];
   ctx.save();
   ctx.imageSmoothingEnabled = false;
+  if (edge) {
+    ctx.lineJoin = "round";
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = look.ink;
+    ctx.strokeRect(x, y, side, side);
+  }
   ctx.drawImage(img, x, y, side, side);
-  ctx.lineJoin = "round";
-  ctx.lineWidth = 1.5;
-  ctx.strokeStyle = look.ink;
-  ctx.strokeRect(x - 0.75, y - 0.75, side + 1.5, side + 1.5);
   if (ring) {
     ctx.lineWidth = 2;
     ctx.strokeStyle = ring;
-    ctx.strokeRect(x - 3, y - 3, side + 6, side + 6);
+    ctx.beginPath();
+    ctx.roundRect(x - 3.5, y - 3.5, side + 7, side + 7, 4);
+    ctx.stroke();
   }
   ctx.restore();
+}
+/** A name beside a mark, set like a place name: light letters with a dark edge, legible on any terrain. */
+function letter(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, colour = look.paper): void {
+  ctx.font = `500 13px ${look.face}`;
+  ctx.textBaseline = "middle";
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 3.5;
+  ctx.strokeStyle = faint(look.ink, 0.9);
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = colour;
+  ctx.fillText(text, x, y);
+}
+type Box = [x0: number, y0: number, x1: number, y1: number];
+const overlap = (a: Box, b: Box): boolean => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+/** How many are gathered in one mark: a small dark pill at its corner. */
+function tally(ctx: CanvasRenderingContext2D, n: number, x: number, y: number): void {
+  const text = n > 99 ? "99+" : String(n);
+  ctx.font = `500 11px ${look.face}`;
+  ctx.textBaseline = "middle";
+  const w = Math.max(15, ctx.measureText(text).width + 8);
+  ctx.beginPath();
+  ctx.roundRect(x - w / 2, y - 7.5, w, 15, 7.5);
+  ctx.fillStyle = look.ink;
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = faint(look.paper, 0.35);
+  ctx.stroke();
+  ctx.fillStyle = look.paper;
+  ctx.textAlign = "center";
+  ctx.fillText(text, x, y + 0.5);
+  ctx.textAlign = "start";
 }
 /** A colour of the look, see-through. */
 const faint = (colour: string, alpha: number): string => `color-mix(in srgb, ${colour} ${Math.round(alpha * 100)}%, transparent)`;
@@ -97,6 +136,9 @@ const SEALS: Record<string, "subject" | "player" | "monster"> = {
   fortress: "monster",
   bastion: "monster",
 };
+/** Places there are hundreds of, all underground: drawn smaller, and not at all from far away. */
+const MINOR = new Set(["dungeon", "geode", "mineshaft"]);
+const MINOR_FROM = 1;
 const paths = new Map<string, Path2D>();
 const glyph = (kind: string): Path2D => {
   let p = paths.get(kind);
@@ -134,24 +176,33 @@ export type Hit =
   | { type: "marker"; item: Marker }
   | { type: "cell"; item: Cell }
   | { type: "subject"; item: Subject }
-  | { type: "entity"; item: Entity }
+  /** `n` of the same kind are gathered in the mark that was picked. */
+  | { type: "entity"; item: Entity; n?: number }
   | { type: "container"; item: Stored };
 
-/** How each class of entity is drawn, bottom to top, and the scale (pixels per block) it appears from: a zoomed-out map stays a map. */
-const MARKS: Record<EntityClass, { colour: "thing" | "animal" | "monster" | "player"; r: number; from: number; order: number }> = {
-  item: { colour: "thing", r: 2.5, from: 3, order: 0 },
-  vehicle: { colour: "thing", r: 3.5, from: 1.5, order: 1 },
-  creature: { colour: "animal", r: 3.5, from: 1.5, order: 2 },
-  monster: { colour: "monster", r: 4.5, from: 1.5, order: 3 },
-  player: { colour: "player", r: 6, from: 0, order: 4 },
+/** How each class of entity is drawn, bottom to top: the colour and size of its plain mark, the
+ * scale (pixels per block) it appears from, so a zoomed-out map stays a map, and how big its face
+ * is. A face is eight pixels across, so it is drawn at a whole multiple of eight and stays crisp. */
+const MARKS: Record<EntityClass, { colour: "thing" | "animal" | "monster" | "player"; r: number; from: number; order: number; face: number }> = {
+  item: { colour: "thing", r: 2, from: 4, order: 0, face: 0 },
+  vehicle: { colour: "thing", r: 3, from: 2, order: 1, face: 0 },
+  creature: { colour: "animal", r: 3.5, from: 1.5, order: 2, face: 16 },
+  monster: { colour: "monster", r: 4, from: 1.5, order: 3, face: 16 },
+  player: { colour: "player", r: 6, from: 0, order: 4, face: 24 },
 };
+/** Creatures of a kind closer together than this (in pixels) are drawn as one, with how many. */
+const GATHER = 30;
+/** What is under the surface appears from this scale. */
+const UNDER_FROM = 3;
 
 /** Containers appear from this many pixels per block: up close they are furniture, from afar they are noise. */
-const CHESTS_FROM = 2;
+const CHESTS_FROM = 4;
 
 export class Overlay {
   private ctx: CanvasRenderingContext2D;
   private hits: { x: number; y: number; r: number; hit: Hit }[] = [];
+  /** Where the players' heads and the names already set are, so the next name keeps clear of them. */
+  private taken: Box[] = [];
   constructor(readonly canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext("2d")!;
   }
@@ -175,6 +226,11 @@ export class Overlay {
     ctx.setTransform(s.dpr, 0, 0, s.dpr, 0, 0);
     ctx.clearRect(0, 0, s.size.w, s.size.h);
     this.hits = [];
+    // the heads of the players being watched are spoken for before any name is set
+    this.taken = s.subjects.map((p) => {
+      const [px, py] = toScreen(s.camera, s.size, p.x, p.z);
+      return [px - 16, py - 16, px + 16, py + 16];
+    });
     if (s.chunkGrid) this.chunkGrid(s);
     if (s.grid) this.cells(s, s.grid);
     if (s.hover && s.camera.scale >= 6) this.block(s, s.hover);
@@ -239,7 +295,7 @@ export class Overlay {
         this.hits.push({ x: qx, y: qy, r: 10, hit: { type: "cell", item: c } });
       }
       if (area > 64) {
-        ctx.font = `600 12px ${look.face}`;
+        ctx.font = `500 13px ${look.face}`;
         ctx.textBaseline = "top";
         const text = c.found ? "found" : c.candidate_known === true ? "spot seen" : c.candidate_known === false ? "not seen yet" : `${Math.round(share * 100)}% seen`;
         ctx.lineWidth = 3;
@@ -266,28 +322,31 @@ export class Overlay {
     const taken = new Set<number>();
     for (const item of s.structures) {
       if (s.hiddenKinds.has(item.kind)) continue;
+      const chosen = s.selected?.type === "structure" && s.selected.item === item;
+      const minor = MINOR.has(item.kind);
+      if (minor && !chosen && s.camera.scale < MINOR_FROM) continue;
       const [px, py] = toScreen(s.camera, s.size, item.x + 0.5, item.z + 0.5);
       if (px < -16 || py < -16 || px > s.size.w + 16 || py > s.size.h + 16) continue;
       const cell = Math.floor(px / 26) * 4096 + Math.floor(py / 26);
       if (taken.has(cell)) continue;
       taken.add(cell);
-      const chosen = s.selected?.type === "structure" && s.selected.item === item;
-      this.seal(px, py, item.kind, chosen);
-      this.hits.push({ x: px, y: py, r: 12, hit: { type: "structure", item } });
+      this.seal(px, py, item.kind, chosen, minor && !chosen ? 0.72 : 1);
+      this.hits.push({ x: px, y: py, r: minor ? 9 : 12, hit: { type: "structure", item } });
     }
   }
-  private seal(px: number, py: number, kind: string, chosen: boolean): void {
+  private seal(px: number, py: number, kind: string, chosen: boolean, size = 1): void {
     const { ctx } = this;
-    const r = chosen ? 12 : 10;
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.scale(size, size);
     ctx.beginPath();
-    ctx.arc(px, py, r, 0, Math.PI * 2);
+    ctx.arc(0, 0, chosen ? 12 : 10, 0, Math.PI * 2);
     ctx.fillStyle = look.ink;
     ctx.fill();
     ctx.lineWidth = chosen ? 2.5 : 1.5;
-    ctx.strokeStyle = chosen ? look.paper : faint(look.paper, 0.35);
+    ctx.strokeStyle = chosen ? look.paper : faint(look.paper, size < 1 ? 0.3 : 0.45);
     ctx.stroke();
-    ctx.save();
-    ctx.translate(px - 8, py - 8);
+    ctx.translate(-8, -8);
     ctx.strokeStyle = sealColour(kind);
     ctx.lineWidth = 1.3;
     ctx.lineJoin = "round";
@@ -332,7 +391,7 @@ export class Overlay {
     ctx.fillStyle = look.ink;
     ctx.fill();
     if (text) {
-      ctx.font = `600 13px ${look.face}`;
+      ctx.font = `500 13px ${look.face}`;
       ctx.textBaseline = "middle";
       ctx.lineWidth = 3.5;
       ctx.lineJoin = "round";
@@ -377,7 +436,7 @@ export class Overlay {
       }
       if (count !== undefined) {
         const text = count.toLocaleString("en-US");
-        ctx.font = `600 13px ${look.face}`;
+        ctx.font = `500 13px ${look.face}`;
         ctx.textBaseline = "middle";
         ctx.lineWidth = 3.5;
         ctx.strokeStyle = faint(look.ink, 0.9);
@@ -389,122 +448,128 @@ export class Overlay {
     }
   }
 
+  /** A name beside a mark `reach` pixels wide: to its right if nothing is there, else to its left,
+   * under it or over it. Whichever it gets, the next name keeps clear of. */
+  private name(text: string, px: number, py: number, reach: number, colour = look.paper): void {
+    const { ctx } = this;
+    ctx.font = `500 13px ${look.face}`;
+    const w = ctx.measureText(text).width;
+    const gap = reach + 7;
+    const spots: [number, number][] = [
+      [px + gap, py],
+      [px - gap - w, py],
+      [px - w / 2, py + gap + 7],
+      [px - w / 2, py - gap - 7],
+    ];
+    const box = ([x, y]: [number, number]): Box => [x - 2, y - 9, x + w + 2, y + 9];
+    const [x, y] = spots.find((at) => !this.taken.some((t) => overlap(t, box(at)))) ?? spots[0]!;
+    this.taken.push(box([x, y]));
+    letter(ctx, text, x, y, colour);
+  }
+
+  /** A player being watched: their head in a ring of the key colour, a point on the ring showing
+   * which way they look, and their name. Without a head, the arrow they always had. */
   private subject(s: Scene, p: Subject): void {
     const { ctx } = this;
     const [px, py] = toScreen(s.camera, s.size, p.x, p.z);
+    const colour = p.live ? look.subject : look.thing;
+    const chosen = s.selected?.type === "subject" && s.selected.item.name === p.name;
+    const face = head(p.uuid);
+    // Minecraft yaw: 0 faces south (+z), turning clockwise seen from above
+    const turn = ((p.yaw + 180) * Math.PI) / 180;
     ctx.save();
     ctx.translate(px, py);
-    // Minecraft yaw: 0 faces south (+z), turning clockwise seen from above
-    ctx.rotate(((p.yaw + 180) * Math.PI) / 180);
+    ctx.rotate(turn);
     ctx.beginPath();
-    ctx.moveTo(0, -11);
-    ctx.lineTo(7.5, 8);
-    ctx.lineTo(0, 4);
-    ctx.lineTo(-7.5, 8);
+    if (face) {
+      ctx.moveTo(0, -24);
+      ctx.lineTo(6, -15.5);
+      ctx.lineTo(-6, -15.5);
+    } else {
+      ctx.moveTo(0, -11);
+      ctx.lineTo(7.5, 8);
+      ctx.lineTo(0, 4);
+      ctx.lineTo(-7.5, 8);
+    }
     ctx.closePath();
-    ctx.fillStyle = p.live ? look.subject : look.thing;
-    ctx.fill();
-    ctx.lineWidth = 2;
     ctx.lineJoin = "round";
+    ctx.lineWidth = 3;
     ctx.strokeStyle = look.ink;
     ctx.stroke();
+    ctx.fillStyle = colour;
+    ctx.fill();
     ctx.restore();
-    ctx.font = `600 13px ${look.face}`;
-    ctx.textBaseline = "middle";
-    ctx.lineWidth = 3.5;
-    ctx.lineJoin = "round";
-    ctx.strokeStyle = faint(look.ink, 0.9);
-    const face = head(p.uuid);
-    if (face) drawHead(ctx, face, px + 22, py, 16, null);
-    const at = face ? px + 35 : px + 14;
-    ctx.strokeText(p.name, at, py);
-    ctx.fillStyle = p.live ? look.paper : look.thing;
-    ctx.fillText(p.name, at, py);
-    this.hits.push({ x: px, y: py, r: 13, hit: { type: "subject", item: p } });
+    if (face) {
+      ctx.save();
+      if (!p.live) ctx.globalAlpha = 0.62;
+      drawHead(ctx, face, px, py, 24, chosen ? look.paper : colour);
+      ctx.restore();
+    }
+    this.name(p.name, px, py, face ? 16 : 8, p.live ? look.paper : look.thing);
+    this.hits.push({ x: px, y: py, r: face ? 17 : 13, hit: { type: "subject", item: p } });
   }
 
-  /** Players as a ringed dot with their name; creatures and things as small marks, a shape per
-   * class. Whatever is in a cave under the surface is drawn hollow: it is there, but not up here. */
+  /** Players with their head and their name. Creatures with the face of their kind, and where
+   * several of a kind stand together, one face and how many. Things as small marks. Whatever is in
+   * a cave under the surface is drawn faint and small: it is there, but not up here. */
   private entities(s: Scene): void {
     const { ctx } = this;
-    const shown = s.entities.filter((e) => s.camera.scale >= MARKS[e.class].from).sort((a, b) => MARKS[a.class].order - MARKS[b.class].order);
-    for (const e of shown) {
-      const [px, py] = toScreen(s.camera, s.size, e.x, e.z);
-      if (px < -160 || py < -20 || px > s.size.w + 20 || py > s.size.h + 20) continue;
-      const { r } = MARKS[e.class];
-      const colour = look[MARKS[e.class].colour];
-      const chosen = s.selected?.type === "entity" && s.selected.item === e;
+    const points = [];
+    for (const e of s.entities) {
+      if (s.camera.scale < MARKS[e.class].from) continue;
+      const [x, y] = toScreen(s.camera, s.size, e.x, e.z);
+      if (x < -160 || y < -24 || x > s.size.w + 24 || y > s.size.h + 24) continue;
+      const under = e.class !== "player" && s.below(e) > 0;
+      // what is down in the caves only shows from close up: from afar it is noise under the land
+      if (under && s.camera.scale < UNDER_FROM) continue;
+      // a player is always themselves; the rest gather by kind, above and below ground apart
+      const group = e.class === "player" ? `player ${e.id}` : `${e.kind} ${under ? "under" : "over"}`;
+      points.push({ x, y, group, item: { e, under } });
+    }
+    const spots = gather(points, GATHER).sort((a, b) => MARKS[a.items[0]!.e.class].order - MARKS[b.items[0]!.e.class].order || Number(b.items[0]!.under) - Number(a.items[0]!.under));
+    for (const spot of spots) {
+      const { e, under } = spot.items[0]!;
+      const n = spot.items.length;
+      const [px, py] = [spot.x, spot.y];
+      const mark = MARKS[e.class];
+      const chosen = s.selected?.type === "entity" && spot.items.some((i) => i.e === s.selected!.item);
       const away = e.left !== null;
-      const hollow = e.class !== "player" && s.below(e) > 0;
-      const face = e.class === "player" ? head(e.uuid) : null;
-      if (face) {
-        ctx.save();
-        if (away) ctx.globalAlpha = 0.62;
-        drawHead(ctx, face, px, py, 16, chosen ? look.paper : null);
-        const text = away ? `${e.name ?? "player"}, seen ${age(s.now - e.left!)}` : (e.name ?? "player");
-        ctx.font = `600 13px ${look.face}`;
-        ctx.textBaseline = "middle";
-        ctx.lineWidth = 3.5;
-        ctx.lineJoin = "round";
-        ctx.strokeStyle = faint(look.ink, 0.9);
-        ctx.strokeText(text, px + 14, py);
-        ctx.fillStyle = look.paper;
-        ctx.fillText(text, px + 14, py);
-        ctx.restore();
-        this.hits.push({ x: px, y: py, r: 12, hit: { type: "entity", item: e } });
-        continue;
-      }
+      const face = e.class === "player" ? head(e.uuid) : mark.face ? head(mobSkin(e.kind)) : null;
+      const side = mark.face;
       ctx.save();
-      if (away) ctx.globalAlpha = 0.62;
-      ctx.beginPath();
-      if (e.class === "monster") {
-        ctx.moveTo(px, py - r - 1);
-        ctx.lineTo(px + r + 1, py);
-        ctx.lineTo(px, py + r + 1);
-        ctx.lineTo(px - r - 1, py);
-        ctx.closePath();
-      } else if (e.class === "vehicle" || e.class === "item") ctx.rect(px - r, py - r, r * 2, r * 2);
-      else ctx.arc(px, py, r, 0, Math.PI * 2);
-      ctx.lineJoin = "round";
-      if (hollow) {
-        ctx.lineWidth = 3.5;
-        ctx.strokeStyle = faint(look.ink, 0.7);
-        ctx.stroke();
-        ctx.lineWidth = 1.5;
-        ctx.strokeStyle = colour;
-        ctx.stroke();
-      } else {
-        ctx.fillStyle = colour;
-        ctx.fill();
-        ctx.lineWidth = e.class === "player" ? 2 : 1.25;
-        ctx.strokeStyle = look.ink;
-        ctx.stroke();
-      }
-      if (e.class === "player" && !away) {
+      if (under) ctx.globalAlpha = 0.45;
+      else if (away) ctx.globalAlpha = 0.62;
+      if (face) drawHead(ctx, face, px, py, side, chosen ? look.paper : null, !under);
+      else {
+        const r = under ? mark.r - 0.5 : mark.r;
         ctx.beginPath();
-        ctx.arc(px, py, 2, 0, Math.PI * 2);
-        ctx.fillStyle = look.ink;
+        if (e.class === "vehicle" || e.class === "item") ctx.rect(px - r, py - r, r * 2, r * 2);
+        else ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.lineJoin = "round";
+        if (!under) {
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = look.ink;
+          ctx.stroke();
+        }
+        ctx.fillStyle = look[mark.colour];
         ctx.fill();
+        if (chosen) {
+          ctx.beginPath();
+          ctx.arc(px, py, r + 4, 0, Math.PI * 2);
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = look.paper;
+          ctx.stroke();
+        }
       }
-      if (chosen) {
-        ctx.beginPath();
-        ctx.arc(px, py, r + 4, 0, Math.PI * 2);
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = look.paper;
-        ctx.stroke();
-      }
+      const reach = face ? side / 2 : mark.r;
+      // how many, for what has a face or stands for a creature; a heap of dropped items is just a heap
+      if (n > 1 && mark.face) tally(ctx, n, px + reach + 3, py + reach + 1);
       if (e.class === "player") {
-        const text = away ? `${e.name ?? "player"}, seen ${age(s.now - e.left!)}` : (e.name ?? "player");
-        ctx.font = `600 13px ${look.face}`;
-        ctx.textBaseline = "middle";
-        ctx.lineWidth = 3.5;
-        ctx.strokeStyle = faint(look.ink, 0.9);
-        ctx.strokeText(text, px + 12, py);
-        ctx.fillStyle = look.paper;
-        ctx.fillText(text, px + 12, py);
+        this.taken.push([px - reach, py - reach, px + reach, py + reach]);
+        this.name(away ? `${e.name ?? "player"}, seen ${age(s.now - e.left!)}` : (e.name ?? "player"), px, py, reach);
       }
       ctx.restore();
-      this.hits.push({ x: px, y: py, r: Math.max(8, r + 3), hit: { type: "entity", item: e } });
+      this.hits.push({ x: px, y: py, r: Math.max(9, reach + 3), hit: { type: "entity", item: e, ...(n > 1 ? { n } : {}) } });
     }
   }
 }
