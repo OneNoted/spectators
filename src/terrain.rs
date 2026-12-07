@@ -3,22 +3,21 @@
 //! been: live chunks always win, archived ones fill in the rest, read off the feed's path.
 //!
 //! A chunk is the server's own `level_chunk_with_light` packet (framed and compressed once) plus the
-//! block, block-entity and light updates that arrived after it, at most one per block.
+//! block, block-entity and light updates that arrived after it: at most one per block, and the
+//! light as one update holding the latest of every layer the server has resent.
 
 use crate::protocol::codec::{block_pos, packet, Reader, WireWrite};
 use crate::protocol::ids::{play as P, PROTOCOL};
 use crate::protocol::{Packet, Pkt};
 use bytes::{BufMut, Bytes, BytesMut};
 use spectators_archive::{Archive, Dimension as Store};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 const LEGACY_MAGIC: &[u8; 8] = b"MCSPTRN1";
-/// Light updates kept per chunk (the client relights from block updates anyway).
-const MAX_LIGHT: usize = 16;
 
 /// What the map indexer hears about. Sending never blocks the feed.
 pub enum Ingest {
@@ -56,8 +55,8 @@ pub struct Chunk {
     pub frame: Bytes,
     /// Updates that arrived after the base: the latest per block and per block entity, by arrival.
     updates: HashMap<Key, Update>,
-    /// The last few light updates (the client relights from block updates anyway).
-    light: VecDeque<Update>,
+    /// The light the server has resent since the base.
+    light: Relit,
     clock: u64,
     base_time: u64,
     seen: u32,
@@ -70,6 +69,89 @@ struct Update {
     order: u64,
     time: u64,
     packet: Pkt,
+}
+
+/// A chunk's light updates as one: the latest of every 16-block layer the server has resent since
+/// the base. A light update only carries the layers that changed, so the last few packets don't
+/// add up to the chunk's light; this does, in bounded memory, and it is what the archive keeps.
+#[derive(Default)]
+struct Relit {
+    /// By (block light rather than sky light, layer): when it was sent, and its 2048 bytes
+    /// (`None`: all dark).
+    layers: BTreeMap<(bool, usize), (u64, Option<Bytes>)>,
+    chunk: (i32, i32),
+    /// Where the update goes among the chunk's other updates.
+    order: u64,
+    packet: OnceLock<Pkt>,
+}
+
+impl Relit {
+    /// Take in a `light_update`. False if it can't be read or nothing in it is news.
+    fn add(&mut self, p: &Pkt, time: u64, order: u64) -> bool {
+        let read = || {
+            let mut r = Reader::new(p.body());
+            let chunk = (r.varint().ok()?, r.varint().ok()?);
+            // four bit sets: the layers that follow as data (sky, block), and the all-dark ones
+            let masks = [r.byte_array().ok()?, r.byte_array().ok()?, r.byte_array().ok()?, r.byte_array().ok()?];
+            let set = |mask: &[u8], i: usize| mask.get(i / 8).is_some_and(|b| (b >> (i % 8)) & 1 == 1);
+            let mut layers = Vec::new();
+            for block in [false, true] {
+                let (lit, dark) = (masks[usize::from(block)], masks[2 + usize::from(block)]);
+                r.varint().ok()?;
+                for layer in 0..lit.len().max(dark.len()) * 8 {
+                    if set(lit, layer) {
+                        layers.push(((block, layer), Some(Bytes::copy_from_slice(r.byte_array().ok()?))));
+                    } else if set(dark, layer) {
+                        layers.push(((block, layer), None));
+                    }
+                }
+            }
+            Some((chunk, layers))
+        };
+        let Some((chunk, layers)) = read() else { return false };
+        let mut news = false;
+        for (key, data) in layers {
+            if self.layers.get(&key).is_none_or(|(sent, _)| *sent <= time) {
+                self.layers.insert(key, (time, data));
+                news = true;
+            }
+        }
+        if news {
+            (self.chunk, self.order, self.packet) = (chunk, order, OnceLock::new());
+        }
+        news
+    }
+    /// Forget what a newer base already holds.
+    fn keep_after(&mut self, time: u64) {
+        self.layers.retain(|_, (sent, _)| *sent > time);
+        self.packet = OnceLock::new();
+    }
+    /// The one `light_update` that brings the base up to date, and its place among the updates.
+    fn update(&self) -> Option<(u64, &Pkt)> {
+        if self.layers.is_empty() {
+            return None;
+        }
+        let packet = self.packet.get_or_init(|| {
+            let mut b = packet(P::LIGHT_UPDATE);
+            b.put_varint(self.chunk.0);
+            b.put_varint(self.chunk.1);
+            for (block, lit) in [(false, true), (true, true), (false, false), (true, false)] {
+                let mut mask = Vec::new();
+                for (&(_, layer), _) in self.layers.iter().filter(|((b, _), (_, data))| *b == block && data.is_some() == lit) {
+                    mask.resize(mask.len().max(layer / 8 + 1), 0u8);
+                    mask[layer / 8] |= 1 << (layer % 8);
+                }
+                b.put_byte_array(&mask);
+            }
+            for block in [false, true] {
+                let lit: Vec<_> = self.layers.iter().filter(|((b, _), _)| *b == block).filter_map(|(_, (_, data))| data.as_ref()).collect();
+                b.put_varint(lit.len() as i32);
+                lit.into_iter().for_each(|data| b.put_byte_array(data));
+            }
+            Packet::new(b.freeze())
+        });
+        Some((self.order, packet))
+    }
 }
 
 /// What an update changes: a newer one with the same key replaces it.
@@ -98,7 +180,7 @@ fn split_section(p: &Pkt) -> Option<Vec<Pkt>> {
 
 impl Chunk {
     fn new(frame: Bytes) -> Self {
-        Chunk { frame, updates: HashMap::new(), light: VecDeque::new(), clock: 0, base_time: 0, seen: 0, readers: 0, dirty: false }
+        Chunk { frame, updates: HashMap::new(), light: Relit::default(), clock: 0, base_time: 0, seen: 0, readers: 0, dirty: false }
     }
     /// Constant time per changed block, however much of the chunk has been rebuilt: this runs on
     /// the feed's path.
@@ -133,13 +215,9 @@ impl Chunk {
                 self.updates.insert(Key::BlockEntity(pos), update);
             }
             (P::LIGHT_UPDATE, _) => {
-                if self.light.back().is_some_and(|u| u.time > time) {
+                if !self.light.add(p, time, update.order) {
                     return;
                 }
-                if self.light.len() >= MAX_LIGHT {
-                    self.light.pop_front();
-                }
-                self.light.push_back(update);
             }
             _ => return,
         }
@@ -148,9 +226,9 @@ impl Chunk {
     }
     /// The updates in the order they should be replayed on top of the base.
     pub fn patches(&self) -> Vec<Pkt> {
-        let mut updates: Vec<_> = self.updates.values().chain(&self.light).collect();
-        updates.sort_unstable_by_key(|u| u.order);
-        updates.into_iter().map(|u| u.packet.clone()).collect()
+        let mut updates: Vec<_> = self.updates.values().map(|u| (u.order, &u.packet)).chain(self.light.update()).collect();
+        updates.sort_unstable_by_key(|(order, _)| *order);
+        updates.into_iter().map(|(_, packet)| packet.clone()).collect()
     }
 }
 
@@ -415,7 +493,7 @@ impl Terrain {
         c.seen = c.seen.max(seconds(seen));
         c.frame = frame;
         c.updates.retain(|_, u| u.time > seen);
-        c.light.retain(|u| u.time > seen);
+        c.light.keep_after(seen);
         c.dirty = false;
         if let (Some(store), Some(world)) = (&d.store, world) {
             let patches = encode_patches(&c.patches());
@@ -644,6 +722,48 @@ mod tests {
         let raws: Vec<_> = c.patches().iter().map(|p| p.raw.clone()).collect();
         let want: Vec<_> = [block(1, 64, 1, 107), block(2, 64, 2, 51), data(2, 64, 2)].iter().map(|p| p.raw.clone()).collect();
         assert_eq!(raws, want);
+    }
+
+    /// A light update for one chunk: block light for some layers, each filled with one level, and
+    /// layers sent as all dark.
+    fn light(lit: &[(usize, u8)], dark: &[usize]) -> Pkt {
+        let mask = |layers: Vec<usize>| {
+            let mut mask = vec![0u8; layers.iter().max().map_or(0, |l| l / 8 + 1)];
+            layers.iter().for_each(|l| mask[l / 8] |= 1 << (l % 8));
+            mask
+        };
+        let mut b = packet(P::LIGHT_UPDATE);
+        b.put_varint(3);
+        b.put_varint(-2);
+        b.put_byte_array(&[]); // sky light
+        b.put_byte_array(&mask(lit.iter().map(|l| l.0).collect()));
+        b.put_byte_array(&[]); // dark sky light
+        b.put_byte_array(&mask(dark.to_vec()));
+        b.put_varint(0);
+        b.put_varint(lit.len() as i32);
+        lit.iter().for_each(|(_, level)| b.put_byte_array(&[level * 17; 2048]));
+        Packet::new(b.freeze())
+    }
+
+    #[test]
+    fn light_updates_merge_into_the_latest_of_each_layer() {
+        let mut c = Chunk::new(Bytes::new());
+        c.add(&light(&[(4, 3), (9, 1)], &[]), 10); // torches at the surface
+        c.add(&block(1, 64, 1, 5), 10);
+        for _ in 0..40 {
+            c.add(&light(&[(1, 7)], &[9]), 20); // then a lot of digging far below
+        }
+        c.add(&light(&[(1, 2)], &[]), 15); // late, and older than what we have
+        c.add(&Packet::new(light(&[(4, 9)], &[]).raw.slice(..40)), 30); // cut short
+        let patches = c.patches();
+        assert_eq!(patches.len(), 2, "one block, and one update for all the light");
+        assert_eq!(patches[1].raw, light(&[(1, 7), (4, 3)], &[9]).raw, "the surface layer is still there");
+
+        // a newer base holds everything sent before it
+        c.light.keep_after(15);
+        assert_eq!(c.patches()[1].raw, light(&[(1, 7)], &[9]).raw);
+        c.light.keep_after(20);
+        assert_eq!(c.patches().len(), 1);
     }
 
     #[test]

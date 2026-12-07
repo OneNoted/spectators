@@ -4,9 +4,17 @@ import type { Api, TileRef } from "./api";
 import { TILE, tileRange, type Camera, type Size } from "./camera";
 
 export const UNKNOWN = 0xffff;
+/** In a column's light: a monster could spawn on it, were it dark enough. */
+export const FLOOR = 0x80;
+/** What a column's light says, in words: "light 0, monsters can spawn at night". */
+export function describeLight(light: number): string {
+  const [block, sky] = [light & 15, (light >> 4) & 7];
+  if (!(light & FLOOR) || block > 0) return `light ${block}`;
+  return `light 0, monsters can spawn ${sky ? "at night" : "day and night"}`;
+}
 const HEADER = 16;
 const CELLS = TILE * TILE;
-/** Loaded tiles kept (each holds ~2 MB on the GPU and ~1.6 MB of readable data). */
+/** Loaded tiles kept (each holds ~2 MB on the GPU and ~1.8 MB of readable data). */
 const KEEP = 48;
 const PARALLEL = 6;
 
@@ -18,19 +26,22 @@ export class TileData {
   readonly height: Int16Array;
   readonly depth: Uint8Array;
   readonly biome: Uint8Array;
+  /** Where a monster would stand on the column: block light (low four bits), half the sky light (next three), and `FLOOR`. */
+  readonly light: Uint8Array;
   readonly seen: Uint32Array;
   constructor(buf: ArrayBuffer) {
     const head = new DataView(buf, 0, HEADER);
-    if (buf.byteLength < HEADER + CELLS * 6 + 4096 || head.getUint32(0, false) !== 0x53505431 || head.getUint16(6, true) !== TILE)
+    if (buf.byteLength < HEADER + CELLS * 7 + 4096 || head.getUint32(0, false) !== 0x53505431 || head.getUint8(4) !== 2 || head.getUint16(6, true) !== TILE)
       throw new Error("not a map tile");
     let at = HEADER;
     this.block = new Uint16Array(buf, at, CELLS);
     this.height = new Int16Array(buf, (at += CELLS * 2), CELLS);
     this.depth = new Uint8Array(buf, (at += CELLS * 2), CELLS);
     this.biome = new Uint8Array(buf, (at += CELLS), CELLS);
+    this.light = new Uint8Array(buf, (at += CELLS), CELLS);
     this.seen = new Uint32Array(buf, (at += CELLS), 1024);
   }
-  /** One RGBA16UI texel per column: block, height bits, depth, biome. */
+  /** One RGBA16UI texel per column: block, height bits, depth, and biome under light. */
   texels(): Uint16Array {
     const out = new Uint16Array(CELLS * 4);
     const height = new Uint16Array(this.height.buffer, this.height.byteOffset, CELLS);
@@ -38,7 +49,7 @@ export class TileData {
       out[o] = this.block[i]!;
       out[o + 1] = height[i]!;
       out[o + 2] = this.depth[i]!;
-      out[o + 3] = this.biome[i]!;
+      out[o + 3] = this.biome[i]! | (this.light[i]! << 8);
     }
     return out;
   }

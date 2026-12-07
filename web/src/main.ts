@@ -5,7 +5,7 @@ import { age, bounds, clampScale, formatHash, levelFor, parseHash, scaleBar, toW
 import { Entities, type Entity } from "./entities";
 import { Renderer, type GpuTile, type Layer } from "./gl";
 import { glyphPath, label, Overlay, sealColour, type Hit } from "./overlay";
-import { TileStore, UNKNOWN } from "./tiles";
+import { describeLight, TileStore, UNKNOWN } from "./tiles";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}, children: (Node | string)[] = []): HTMLElementTagNameMap[K] => {
@@ -543,14 +543,14 @@ $("pin-cancel").onclick = () => dialog.close();
 
 // ---------------------------------------------------------------- reading the map
 
-function readAt(x: number, z: number): { block: string; height: number; depth: number; biome: string; seen: number } | null {
+function readAt(x: number, z: number): { block: string; height: number; depth: number; biome: string; light: number; seen: number } | null {
   const hit = tiles.at(x, z);
   if (!hit) return null;
   const { data } = hit.tile;
   const state = data.block[hit.index]!;
   if (state === UNKNOWN) return null;
   const name = blocks && stateBlock ? (blocks.names[stateBlock[state] ?? 0] ?? "") : "";
-  return { block: name, height: data.height[hit.index]!, depth: data.depth[hit.index]!, biome: biomes[data.biome[hit.index]!]?.name ?? "", seen: data.seen[hit.chunk]! };
+  return { block: name, height: data.height[hit.index]!, depth: data.depth[hit.index]!, biome: biomes[data.biome[hit.index]!]?.name ?? "", light: data.light[hit.index]!, seen: data.seen[hit.chunk]! };
 }
 function updateReadout(): void {
   if (!hover) return;
@@ -563,7 +563,8 @@ function updateReadout(): void {
     return;
   }
   const ground = r.depth > 0 ? `water, ${r.depth >= 255 ? "very deep" : `${r.depth} deep`}${r.block && r.block !== "air" ? ` over ${label(r.block)}` : ""}` : label(r.block);
-  $("what").textContent = [ground, r.biome && label(r.biome.replace(/^minecraft:/, ""))].filter(Boolean).join(" in ");
+  const where = [ground, r.biome && label(r.biome.replace(/^minecraft:/, ""))].filter(Boolean).join(" in ");
+  $("what").textContent = renderer.layer === "light" ? `${where}: ${describeLight(r.light)}` : where;
   $("seen").textContent = r.seen ? `seen ${age(Date.now() / 1000 - r.seen)}` : "";
 }
 
@@ -692,6 +693,7 @@ for (const r of document.querySelectorAll<HTMLInputElement>('input[name="layer"]
   r.onchange = () => {
     renderer.layer = r.value as Layer;
     $("age-key").hidden = renderer.layer !== "age";
+    $("light-key").hidden = renderer.layer !== "light";
     invalidate();
   };
   // `?layer=height` and friends, so a link or an embed can choose what it shows

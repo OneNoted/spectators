@@ -2,7 +2,7 @@ use anyhow::{anyhow, Result};
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use rusqlite::{params, Connection};
 use serde_json::json;
-use spectators_atlas::tile::Tile;
+use spectators_atlas::tile::{Tile, BYTES};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
@@ -28,8 +28,9 @@ fn load(path: &Path) -> Result<Tile> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Tile::new()),
         Err(e) => return Err(e.into()),
     };
-    let mut bytes = Vec::with_capacity(1_600_000);
-    GzDecoder::new(f).take(1_600_000).read_to_end(&mut bytes)?;
+    // one byte past a whole tile, so a file that holds more than a tile is refused, not cut short
+    let mut bytes = Vec::with_capacity(BYTES + 1);
+    GzDecoder::new(f).take(BYTES as u64 + 1).read_to_end(&mut bytes)?;
     Tile::decode(&bytes).ok_or_else(|| anyhow!("invalid tile {}", path.display()))
 }
 fn write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -220,5 +221,27 @@ impl Tiles {
             let (world, dir, _) = &self.paths[&dim];
             send(events, "tiles", json!({"world":&**world,"dimension":dir,"tiles":tiles}));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_whole_tile_survives_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = file(dir.path(), 0, 3, -4);
+        let mut tile = Tile::new();
+        tile.light.fill(0x85);
+        tile.seen.fill(7);
+        write(&path, &tile.encode()).unwrap();
+        assert!(load(&path).unwrap() == tile);
+        assert!(load(&file(dir.path(), 0, 9, 9)).unwrap().is_empty(), "no file yet: an empty tile");
+        // anything that isn't exactly a tile is refused, not read in part
+        let mut long = tile.encode();
+        long.push(0);
+        write(&path, &long).unwrap();
+        assert!(load(&path).is_err());
     }
 }

@@ -354,16 +354,43 @@ legend {
   padding: 1.5px 0;
   cursor: pointer;
 }
-#age-key {
+#age-key,
+#light-key {
   margin: 0 0 8px;
 }
-#age-key .ramp {
+#age-key .ramp,
+#light-key .ramp {
   display: block;
   height: 8px;
   border: 1px solid var(--ink);
   background: linear-gradient(to right, #33a86b, #dbcc4d, #d47338, #6b4d57);
 }
-#age-key .ends {
+#light-key .ramp {
+  background: linear-gradient(to right, #1c2130, #6b3319, #db8029, #ffcc5c, #fff5bd);
+}
+#light-key .swatch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-style: italic;
+  color: var(--ink-soft);
+  line-height: 1.25;
+  margin-top: 3px;
+}
+#light-key .swatch::before {
+  content: "";
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--ink);
+  background: #d12a22;
+}
+#light-key .swatch.night::before {
+  background: #6f3a48;
+}
+#age-key .ends,
+#light-key .ends {
   display: flex;
   justify-content: space-between;
   font-size: 12.5px;

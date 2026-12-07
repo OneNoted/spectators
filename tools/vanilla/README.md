@@ -10,7 +10,11 @@ anyone's reading of the format.
   configuration packets, and reports any packet that doesn't decode cleanly.
 
 `Placement.java` prints random-spread candidates and obfuscated seeds for the atlas golden tests.
-`AtlasChunk.java` emits their synthetic chunk packet body as hex. Compile and run both like `Golden`.
+`AtlasChunk.java` emits their synthetic chunk packet body as hex (`CHUNK`), the same chunk with
+light (`LIT`) and a light update for it (`LIGHT`). Compile and run both like `Golden`.
+
+`SpawnFloors.java` asks the game where a monster may spawn, for every block state, and prints
+`crates/atlas/data/spawn-26.3.txt` (`java -cp ".:$CP" SpawnFloors > spawn-26.3.txt`).
 
 Setup: get the 26.3 server jar, run `java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --reports`
 once (it unpacks the real jar to `versions/26.3/` and its libraries to `libraries/`), then:

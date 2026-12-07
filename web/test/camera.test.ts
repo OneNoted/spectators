@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { age, formatHash, levelFor, parseHash, scaleBar, tileRange, toScreen, toWorld, zoomAt } from "../src/camera";
-import { key, plan } from "../src/tiles";
+import { describeLight, FLOOR, key, plan, TileData } from "../src/tiles";
 
 const size = { w: 800, h: 600 };
 
@@ -70,4 +70,27 @@ test("a tile that isn't loaded yet shows its nearest loaded ancestor, coarsest f
   expect(draw).toEqual(["coarse", "fine"]);
   // (1,0) exists but isn't loaded; (0,1) and (1,1) were never seen and draw nothing
   expect(missing).toEqual([[0, 1, 0]]);
+});
+
+test("a tile's planes are read where the server puts them", () => {
+  const cells = 512 * 512;
+  const buf = new ArrayBuffer(16 + cells * 7 + 4096);
+  const bytes = new Uint8Array(buf);
+  bytes.set([0x53, 0x50, 0x54, 0x31, 2, 0, 0, 2]);
+  bytes[16 + cells * 5 + 3] = 9; // biome of the fourth column
+  bytes[16 + cells * 6 + 3] = FLOOR | 0x70; // and its light
+  new DataView(buf).setUint32(16 + cells * 7 + 4, 1234, true); // when the second chunk was seen
+  const tile = new TileData(buf);
+  expect([tile.biome[3], tile.light[3], tile.seen[1]]).toEqual([9, FLOOR | 0x70, 1234]);
+  expect(tile.texels()[3 * 4 + 3]).toBe(9 | ((FLOOR | 0x70) << 8));
+  bytes[4] = 1; // the layout from before light was kept
+  expect(() => new TileData(buf)).toThrow();
+});
+
+test("light is put in words", () => {
+  expect(describeLight(0x70 | 7)).toBe("light 7");
+  expect(describeLight(FLOOR | 0x70 | 1)).toBe("light 1");
+  expect(describeLight(0x70)).toBe("light 0"); // dark, but nothing can stand there
+  expect(describeLight(FLOOR | 0x70)).toBe("light 0, monsters can spawn at night");
+  expect(describeLight(FLOOR)).toBe("light 0, monsters can spawn day and night");
 });

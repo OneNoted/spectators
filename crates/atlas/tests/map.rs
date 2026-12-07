@@ -2,7 +2,7 @@ use spectators_atlas::{
     placement::{obfuscate_seed, sets},
     poi::{infer, kinds, structures, Poi},
     registry::*,
-    summary::Columns,
+    summary::{Columns, FLOOR},
     tile::*,
     DimInfo,
 };
@@ -88,23 +88,25 @@ fn tile_planes_and_quadrants() {
         height: std::array::from_fn(|i| -(i as i16) - 1),
         depth: [4; 256],
         biome: [93; 256],
+        light: std::array::from_fn(|i| if i == 35 { FLOOR } else { FLOOR | 0x70 | 9 }),
     };
     for (x, z, t) in [(0, 0, 3), (1, 0, 99), (0, 1, 1), (1, 1, 12), (31, 31, 42)] {
         tile.set_chunk(x, z, &columns, t);
     }
     let bytes = tile.encode();
-    assert_eq!(&bytes[..16], b"SPT1\x01\0\0\x02\0\0\0\0\0\0\0\0");
+    assert_eq!(&bytes[..16], b"SPT1\x02\0\0\x02\0\0\0\0\0\0\0\0");
     let area = TILE * TILE;
     let offset = 16;
     assert_eq!(&bytes[offset..offset + 4], &[0, 1, 1, 1]);
     assert_eq!(&bytes[offset + area * 2..offset + area * 2 + 4], &[255, 255, 254, 255]);
     assert_eq!((bytes[offset + area * 4], bytes[offset + area * 5]), (4, 93));
-    assert_eq!(&bytes[offset + area * 6..offset + area * 6 + 8], &[3, 0, 0, 0, 99, 0, 0, 0]);
+    assert_eq!(bytes[offset + area * 6], FLOOR | 0x70 | 9);
+    assert_eq!(&bytes[offset + area * 7..offset + area * 7 + 8], &[3, 0, 0, 0, 99, 0, 0, 0]);
     assert_eq!(Tile::decode(&bytes).unwrap(), tile);
     assert!(Tile::decode(&bytes[4..]).is_none());
     let mut bad = bytes;
-    bad[4] = 2;
-    assert!(Tile::decode(&bad).is_none());
+    bad[4] = 1;
+    assert!(Tile::decode(&bad).is_none(), "a tile in the layout from before light was kept");
     let mut parent = Tile::new();
     for (qx, qz) in [(1, 0), (0, 1), (1, 1)] {
         parent.set_quadrant(qx, qz, Some(&tile));
@@ -112,6 +114,8 @@ fn tile_planes_and_quadrants() {
         assert_eq!(parent.block[base + TILE + 1], columns.block[34]);
         assert_eq!(parent.height[base + TILE + 1], columns.height[34]);
         assert_eq!((parent.depth[base], parent.biome[base]), (4, 93));
+        // column 35 of a chunk is one of the four behind (1, 1): the one dark spot among them shows
+        assert_eq!((parent.light[base], parent.light[base + TILE + 1]), (FLOOR | 0x70 | 9, FLOOR));
         assert_eq!(parent.seen[qz * 16 * 32 + qx * 16], 99);
         assert_eq!(parent.seen[(qz * 16 + 15) * 32 + qx * 16 + 15], 42);
     }

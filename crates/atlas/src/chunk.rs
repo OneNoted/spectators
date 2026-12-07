@@ -204,6 +204,79 @@ impl FromIterator<(i32, i32, i32, u32)> for Overlay {
     }
 }
 
+/// One 16-block layer of light: nothing sent for it, all dark, or a nibble per block.
+#[derive(Clone, Copy, Debug, Default)]
+enum Layer<'a> {
+    #[default]
+    Unsent,
+    Dark,
+    Lit(&'a [u8]),
+}
+
+fn nibble(data: &[u8], index: usize) -> u8 {
+    (data[index / 2] >> (index % 2 * 4)) & 15
+}
+
+/// Sky and block light, in layers from one below the world to one above it.
+#[derive(Debug, Default)]
+struct Light<'a> {
+    sky: Vec<Layer<'a>>,
+    block: Vec<Layer<'a>>,
+}
+
+impl<'a> Light<'a> {
+    /// Read the light data that ends a chunk packet and makes up a light update. Layers it
+    /// carries replace the ones here; the rest stay.
+    fn read(&mut self, r: &mut Reader<'a>, layers: usize) -> Result<()> {
+        // Four bit sets, each as its bytes: which layers follow as data (sky, block), and which
+        // are all dark (sky, block).
+        let mut masks: [&[u8]; 4] = [&[]; 4];
+        for mask in &mut masks {
+            *mask = r.bytes()?;
+        }
+        let set = |mask: &[u8], i: usize| mask.get(i / 8).is_some_and(|b| (b >> (i % 8)) & 1 == 1);
+        for (which, into) in [(0, &mut self.sky), (1, &mut self.block)] {
+            into.resize(layers, Layer::Unsent);
+            let mut left = r.var()?;
+            for (i, layer) in into.iter_mut().enumerate() {
+                if set(masks[which], i) {
+                    let data = r.bytes()?;
+                    left = left.checked_sub(1).ok_or(Malformed)?;
+                    if data.len() != 2048 {
+                        return Err(Malformed);
+                    }
+                    *layer = Layer::Lit(data);
+                } else if set(masks[which + 2], i) {
+                    *layer = Layer::Dark;
+                }
+            }
+            if left != 0 {
+                return Err(Malformed);
+            }
+        }
+        Ok(())
+    }
+
+    /// Sky and block light at a block: `index` is its place in the layer, as in a section.
+    fn at(&self, layer: usize, index: usize) -> (u8, u8) {
+        let block = match self.block.get(layer) {
+            Some(Layer::Lit(data)) => nibble(data, index),
+            _ => 0,
+        };
+        // Where no sky light was sent, the game reads the bottom of the next layer up that has
+        // some, and full daylight if there is none: open sky above the highest block.
+        let mut above = self.sky.get(layer..).unwrap_or_default().iter().enumerate();
+        let sky = above
+            .find_map(|(up, l)| match l {
+                Layer::Lit(data) => Some(nibble(data, if up == 0 { index } else { index % 256 })),
+                Layer::Dark => Some(0),
+                Layer::Unsent => None,
+            })
+            .unwrap_or(if self.sky.iter().any(|l| !matches!(l, Layer::Unsent)) { 15 } else { 0 });
+        (sky, block)
+    }
+}
+
 #[derive(Debug)]
 pub struct ChunkData<'a> {
     pub x: i32,
@@ -211,10 +284,11 @@ pub struct ChunkData<'a> {
     pub dim: DimInfo,
     pub(crate) layers: Vec<Section<'a>>,
     entities: Vec<BlockEntity<'a>>,
+    light: Light<'a>,
 }
 
 impl<'a> ChunkData<'a> {
-    /// Parse the packet body up to the light data. Packed section storage borrows the packet.
+    /// Parse the packet body. Packed section storage and light borrow the packet.
     pub fn parse(body: &'a [u8], dim: DimInfo) -> Result<Self> {
         dim.validate()?;
         let mut r = Reader(body);
@@ -257,7 +331,32 @@ impl<'a> ChunkData<'a> {
                 nbt: r.nbt()?,
             });
         }
-        Ok(Self { x, z, dim, layers, entities })
+        // The map can do without light: a chunk whose light can't be read is still drawn.
+        let mut light = Light::default();
+        if light.read(&mut r, count + 2).is_err() {
+            light = Light::default();
+        }
+        Ok(Self { x, z, dim, layers, entities, light })
+    }
+    /// Apply a light update that arrived after the chunk: the body of a `light_update` packet.
+    /// One that isn't for this chunk, or can't be read, changes nothing.
+    pub fn relight(&mut self, body: &'a [u8]) -> Result<()> {
+        let mut r = Reader(body);
+        if (r.signed()?, r.signed()?) != (self.x, self.z) {
+            return Err(Malformed);
+        }
+        let mut light = Light { sky: self.light.sky.clone(), block: self.light.block.clone() };
+        light.read(&mut r, self.layers.len() + 2)?;
+        self.light = light;
+        Ok(())
+    }
+    /// Sky and block light at a block, 0 to 15 each.
+    pub fn light(&self, x: usize, y: i32, z: usize) -> (u8, u8) {
+        let Some(dy) = y.checked_sub(self.dim.min_y - 16).and_then(|dy| usize::try_from(dy).ok()) else { return (0, 0) };
+        if x >= 16 || z >= 16 {
+            return (0, 0);
+        }
+        self.light.at(dy / 16, (dy % 16) * 256 + z * 16 + x)
     }
     fn layer(&self, x: usize, y: i32, z: usize) -> Option<(&Section<'a>, usize)> {
         if x >= 16 || z >= 16 {
