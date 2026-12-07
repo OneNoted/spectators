@@ -186,7 +186,8 @@ impl Overlay {
     fn section(&self, x: i32, y: i32, z: i32) -> Option<&Patches> {
         self.sections.get(&(x, y, z))
     }
-    pub(crate) fn get(&self, x: i32, y: i32, z: i32) -> Option<u32> {
+    /// The state a block was updated to, if it was.
+    pub fn get(&self, x: i32, y: i32, z: i32) -> Option<u32> {
         self.section(x >> 4, y >> 4, z >> 4)?.get(&local(x, y, z)).copied()
     }
 }

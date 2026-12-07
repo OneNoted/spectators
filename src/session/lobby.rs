@@ -69,6 +69,7 @@ impl Session {
         if self.sidebar {
             out.extend(board(&self.plaques, &now));
         }
+        out.extend(self.hub_maps());
         self.plaques = now;
         self.send_all(&out).await?;
         // the gate they were waiting in has come alive around them
@@ -76,6 +77,20 @@ impl Session {
             Some(gate) if self.warp_at.is_none() => self.enter_gate(gate).await,
             _ => Ok(()),
         }
+    }
+
+    /// Bring the maps beside the gates up to date. They show where each subject is, so they are
+    /// only for those who may watch.
+    pub(super) fn hub_maps(&mut self) -> Vec<Pkt> {
+        if !can_watch(self.standing) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for gate in layout::gates(self.hub.feeds.len()) {
+            let (picture, marker) = lobby::maps::view(&self.hub.feeds[gate.slot]);
+            out.extend(lobby::maps::update(&gate, &mut self.walls[gate.slot], picture, marker));
+        }
+        out
     }
 
     /// The feed board, new on the client: every feed, whether it's live and who's watching.

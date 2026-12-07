@@ -205,6 +205,8 @@ pub struct World {
     login: Option<Bytes>,
     respawn: Option<Pkt>,
     pub dimension: String,
+    /// The current dimension's height, for reading its chunks.
+    pub dim_info: Option<spectators_atlas::DimInfo>,
     singles: BTreeMap<i32, Pkt>,
     weather: [Option<Pkt>; 3],
     border: Vec<Pkt>,
@@ -237,6 +239,7 @@ impl World {
             login: None,
             respawn: None,
             dimension: String::new(),
+            dim_info: None,
             singles: BTreeMap::new(),
             weather: Default::default(),
             border: Vec::new(),
@@ -584,6 +587,7 @@ impl World {
             .and_then(|i| types.get(i))
             .and_then(|(name, info)| info.or_else(|| registry::vanilla_dimension(name)));
         let info = info.or_else(|| registry::vanilla_dimension(&self.dimension)).or_else(|| registry::vanilla_dimension("overworld"));
+        self.dim_info = info;
         if let Some(info) = info {
             self.terrain.describe(&self.dimension, info, biomes);
         }

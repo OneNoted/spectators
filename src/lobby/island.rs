@@ -80,6 +80,10 @@ pub fn build(min_y: i32, live: &[bool]) -> Structure {
         for pos in gate.sheet() {
             b.place(pos, sheet_block(gate, live[gate.slot]));
         }
+        // the board its maps hang on
+        for pos in gate.board() {
+            b.place(pos, POLISHED_BLACKSTONE);
+        }
     }
     b
 }
@@ -100,6 +104,7 @@ mod tests {
             match top {
                 None => ' ',
                 Some(OBSIDIAN | CRYING_OBSIDIAN) => '#',
+                Some(POLISHED_BLACKSTONE) => 'M',
                 Some(SEA_LANTERN) => 'O',
                 Some(AMETHYST_BLOCK) => 'o',
                 Some(SLIME_BLOCK) => 'S',
@@ -172,6 +177,6 @@ mod tests {
         // All sixteen uncompressed packets, including empty chunks and the full lighting arrays.
         // Update the digest deliberately whenever the island changes.
         let bytes: Vec<_> = chunks(-64, 24, 7, &[true]).iter().flat_map(|p| p.raw.iter().copied()).collect();
-        assert_eq!(format!("{:x}", md5::compute(bytes)), "3446959819de3055998409ad2decd7f4");
+        assert_eq!(format!("{:x}", md5::compute(bytes)), "453b85d36502d2b278d2640477510ad6");
     }
 }

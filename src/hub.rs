@@ -116,6 +116,8 @@ pub struct Feed {
     requests: Mutex<HashMap<u64, Request>>,
     next_request: AtomicU64,
     pub offline_since: Mutex<Instant>,
+    /// The lobby's map of where the subject is (or was last seen).
+    pub map: Mutex<Option<Arc<crate::lobby::maps::Picture>>>,
     dig: Mutex<Option<Dig>>,
     relocate: AtomicBool,
     view_distance: i32,
@@ -148,6 +150,7 @@ impl Hub {
                     next_request: AtomicU64::new(1),
                     watchers: Space::new(Players::new(3), 4096),
                     offline_since: Mutex::new(Instant::now()),
+                    map: Mutex::new(None),
                     dig: Mutex::new(None),
                     relocate: AtomicBool::new(false),
                 })

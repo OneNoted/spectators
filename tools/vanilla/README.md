@@ -18,6 +18,9 @@ light (`LIT`) and a light update for it (`LIGHT`). Compile and run both like `Go
 `SpawnFloors.java` asks the game where a monster may spawn, for every block state, and prints
 `crates/atlas/data/spawn-26.3.txt` (`java -cp ".:$CP" SpawnFloors > spawn-26.3.txt`).
 
+`MapColors.java` asks the game which colour a map item draws every block state in, and prints
+`crates/atlas/data/map-colors-26.3.txt` the same way: the lobby's maps are drawn from it.
+
 Setup: get the 26.3 server jar, run `java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --reports`
 once (it unpacks the real jar to `versions/26.3/` and its libraries to `libraries/`), then:
 

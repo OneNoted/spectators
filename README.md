@@ -42,7 +42,7 @@ Set `enabled` to `false` to turn it off. If you change the address, update `[fee
 | `/inv` | Open the subject's live inventory: armor, offhand, main inventory and hotbar. |
 | `/status` | Toggle the sidebar: in a world, the subject's health, food, position, dimension, held item and ping, with real game icons; in the lobby, the list of feeds. |
 | Roam | Fly anywhere the subject has ever been. What it has loaded now is live; the rest comes from the [world archive](#the-world-archive), and the action bar says how old it is. |
-| Lobby | A floating island in a frozen sunset with a portal for every feed. A lit portal takes you to its feed; the label over it says who is on the other side, how many are watching and what they are up to. A feed that is offline has a dark portal, and you can wait there for it. Bounce on the slime pads, climb the stepping stones to the lookout, and bonk the other watchers. |
+| Lobby | A floating island in a frozen sunset with a portal for every feed. A lit portal takes you to its feed; the label over it says who is on the other side, how many are watching and what they are up to. A feed that is offline has a dark portal, and you can wait there for it. Beside each portal hangs a live map of the land around its subject, with an arrow where they stand. Bounce on the slime pads, climb the stepping stones to the lookout, and bonk the other watchers. |
 | Chat | Spectator chat stays among the spectators. |
 
 It also mirrors entities, block changes, sounds, particles, boss bars, scoreboards, the tab list and the locator bar, with the subject marked in aqua. With online mode on, real Mojang accounts and skins are used.
@@ -112,6 +112,8 @@ world = "survival"
 Set `BOT_SPECTATOR_PORT` separately in each mineflayer bot, or pass its port to the tap directly. A Fabric feeder uses the listen address in its own config. For control-panel injection, place `[feeds.inject]` beneath the corresponding entry with the same fields as `[feed.inject]`.
 
 With multiple feeds, viewers start on the island, where every feed has its own portal: in the order they are configured, from left to right as you arrive. Walk through a lit portal, click a live name in chat, or run `/watch bot-a` from anywhere. Watchers on the same feed see each other's heads. A feed disconnect returns its viewers to the island, in front of its portal. The island has portals for the first twelve feeds; any more are reached through the list.
+
+The map beside a portal is four map items in glowing frames: 256 blocks across, a pixel a block, north up, drawn from the chunks the subject has loaded and redrawn every two seconds while someone is on the island. It follows the subject in strides of 64 blocks, so it holds still while they work in one place. When a feed goes offline its map stays as it was: where the subject was last seen. Only approved spectators are shown the maps.
 
 Use the same `world` for feeds watching the same server and a different value for each independent server. The archive groups observations by this name, the server's seed hash, and dimension. Full chunks replace older bases. Block changes from either feed survive an older base or an older change to the same block. Taps supply observation times, with arrival order breaking ties in memory. An archived snapshot takes precedence over a historical replay from the same second because the disk format stores whole seconds.
 
@@ -251,7 +253,7 @@ To use it:
 - Block constants live in `protocol/ids.rs`. To add a state, run `python3 tools/block-state.py /path/to/reports/blocks.json 'purpur_pillar[axis=x]'`.
 - The island fixture checks the complete packet stream, so an intentional redesign needs a new reviewed fixture, and a new sketch.
 
-Floating decorations are `Display::new(id, (x, y, z))` in `lobby/mod.rs`, using `display.text(caption, scale)` or `display.item(item, scale)`. What a portal says about its feed is a `Plaque`; each session compares the plaques its client is showing with the feeds twice a second and sends what changed, so anything added to a plaque stays current by itself.
+Floating decorations are `Display::new(id, (x, y, z))` in `lobby/mod.rs`, using `display.text(caption, scale)` or `display.item(item, scale)`. The maps beside the portals are in `lobby/maps.rs`: a `Painter` draws a feed's `Picture` with the game's own map colours ([`map-colors-26.3.txt`](crates/atlas/data/map-colors-26.3.txt), printed from the game by `tools/vanilla/MapColors.java`), and each session sends its client the pixels that changed. What a portal says about its feed is a `Plaque`; each session compares the plaques its client is showing with the feeds twice a second and sends what changed, so anything added to a plaque stays current by itself.
 
 Each command in `session/commands.rs` declares its aliases, availability, completion source, help, optional menu button and handler:
 
@@ -281,7 +283,7 @@ src/
   hub.rs           shared state and events
   session/         a spectator: login, play loop, commands
   space.rs         space state, player membership and gameplay input
-  lobby/           the hub island: layout, portals and their labels, display entities
+  lobby/           the hub island: layout, portals and their labels, the maps beside them, display entities
   access.rs        admins and approvals
   control.rs       the ctl socket
 crates/

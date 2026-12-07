@@ -105,6 +105,8 @@ pub(crate) struct Session {
     shown_at: Option<Pose>,
     /// The hub's gates as this client shows them.
     pub(super) plaques: Vec<Plaque>,
+    /// The maps beside the gates as this client shows them.
+    pub(super) walls: Vec<Option<lobby::maps::Shown>>,
     /// The gate they're standing in.
     pub(super) at_gate: Option<usize>,
     /// The feed they were watching just before: back in the hub, they step out of its gate.
@@ -130,6 +132,7 @@ impl Session {
             space_events: hub.lobby.events.subscribe(),
             shown_at: None,
             plaques: Vec::new(),
+            walls: Vec::new(),
             at_gate: None,
             came_from: None,
             chat_times: Default::default(),
@@ -428,6 +431,9 @@ impl Session {
         self.send_all(&scene).await?;
         self.pose = at;
         self.place = Place::Lobby;
+        self.walls = self.hub.feeds.iter().map(|_| None).collect();
+        let maps = self.hub_maps();
+        self.send_all(&maps).await?;
         if self.sidebar {
             let board = self.hub_sidebar();
             self.send_all(&board).await?;

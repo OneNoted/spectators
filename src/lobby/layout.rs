@@ -8,6 +8,7 @@
 //! north, and every feed has a gate on the rim: one feed puts its gate due north, more fan out
 //! to both sides in the order the feeds are configured, left to right as you arrive.
 
+use crate::protocol::ids::direction;
 use crate::world::Pose;
 
 /// The plaza's top layer; players stand one block above.
@@ -138,6 +139,46 @@ impl Gate {
             on_ground: true,
         }
     }
+    /// The gate's map board: a wall two blocks wide and three tall beside the frame, on the side
+    /// nearer the middle of the plaza (so that it never hangs over the rim).
+    pub fn board(&self) -> impl Iterator<Item = Block> + '_ {
+        let side = self.board_side();
+        (0..3).flat_map(move |up| side.into_iter().map(move |along| self.block(along, up)))
+    }
+    /// The two steps along the gate's plane that the board takes up, next to a frame post.
+    fn board_side(&self) -> [i32; 2] {
+        let reach = |along: i32| {
+            let (x, _, z) = self.block(along, 0);
+            (f64::from(x) + 0.5).hypot(f64::from(z) + 0.5)
+        };
+        if reach(-3) < reach(4) - 1e-9 {
+            [-3, -2]
+        } else {
+            [3, 4]
+        }
+    }
+    /// Where the board's four maps hang, in reading order as you stand before them: the blocks
+    /// just in front of its upper two rows. North is up on a map, so they are the north-west,
+    /// north-east, south-west and south-east quarters of the picture.
+    pub fn maps(&self) -> [Block; 4] {
+        let [a, b] = self.board_side();
+        // Facing the board you look against `inward`; your left is `inward` turned a quarter.
+        let left_is_further_along = if self.along_x { -self.inward.1 } else { self.inward.0 } > 0;
+        let (left, right) = if left_is_further_along { (b, a) } else { (a, b) };
+        [(left, 2), (right, 2), (left, 1), (right, 1)].map(|(along, up)| {
+            let (x, y, z) = self.block(along, up);
+            (x + self.inward.0, y, z + self.inward.1)
+        })
+    }
+    /// The way the gate and its maps face: towards the plaza.
+    pub fn facing(&self) -> i32 {
+        match self.inward {
+            (0, 1) => direction::SOUTH,
+            (0, _) => direction::NORTH,
+            (1, _) => direction::EAST,
+            _ => direction::WEST,
+        }
+    }
     /// A spot on the floor as the gate sees it: how far in front of the sheet (negative behind
     /// it), and how far to the side of its middle.
     pub fn approach(&self, x: f64, z: f64) -> (f64, f64) {
@@ -169,7 +210,7 @@ mod tests {
             assert_eq!(gates.len(), feeds.min(MAX_GATES));
             let mut taken = HashSet::new();
             for g in &gates {
-                for (x, y, z) in g.frame().map(|(b, _)| b).chain(g.sheet()) {
+                for (x, y, z) in g.frame().map(|(b, _)| b).chain(g.sheet()).chain(g.board()).chain(g.maps()) {
                     assert!(taken.insert((x, y, z)), "{feeds} feeds: two gates share {x},{y},{z}");
                     assert!((f64::from(x) + 0.5).hypot(f64::from(z) + 0.5) < RADIUS - 0.5, "{feeds} feeds: a gate hangs over the rim");
                 }
@@ -221,6 +262,30 @@ mod tests {
             }
             assert_eq!(gate_at(feeds, &SPAWN), None);
         }
+    }
+
+    #[test]
+    fn maps_hang_on_the_board_in_reading_order() {
+        for feeds in 1..=MAX_GATES {
+            for g in gates(feeds) {
+                let board: HashSet<_> = g.board().collect();
+                let [nw, ne, sw, se] = g.maps();
+                for (x, y, z) in [nw, ne, sw, se] {
+                    assert!(board.contains(&(x - g.inward.0, y, z - g.inward.1)), "a map with nothing behind it");
+                }
+                assert_eq!((nw.1, ne.1, sw.1, se.1), (FLOOR + 3, FLOOR + 3, FLOOR + 2, FLOOR + 2));
+                // Someone in front of the board, looking at it, has the western maps on their left.
+                let viewer = g.front(3.0);
+                let look = (-f64::from(g.inward.0), -f64::from(g.inward.1));
+                let side = |b: Block| (f64::from(b.0) + 0.5 - viewer.x) * look.1 - (f64::from(b.2) + 0.5 - viewer.z) * look.0;
+                assert!(side(nw) > side(ne) && side(sw) > side(se), "{feeds} feeds, gate {}: the maps are mirrored", g.slot);
+                assert_eq!((nw.0, nw.2), (sw.0, sw.2));
+            }
+        }
+        // the gate due north faces south, and its maps read west to east
+        let only = gates(1)[0];
+        assert_eq!(only.facing(), direction::SOUTH);
+        assert_eq!(only.maps(), [(2, FLOOR + 3, -14), (3, FLOOR + 3, -14), (2, FLOOR + 2, -14), (3, FLOOR + 2, -14)]);
     }
 
     #[test]

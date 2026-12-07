@@ -3,10 +3,13 @@
 //! every feed: a lit gate takes you to its feed, and the label over it says who is on the other
 //! side, how many are watching and what they're up to. Everyone there can see and bonk each other.
 //!
+//! Beside each gate hangs a live map of where its subject is ([`maps`]).
+//!
 //! [`layout`] holds every position; `sketch.txt` shows the result from above.
 
 pub mod island;
 pub mod layout;
+pub mod maps;
 mod structure;
 
 use crate::hub::Hub;
@@ -243,8 +246,13 @@ pub fn scene(hub: &Hub, who: &Identity, reg: &Registries, commands: Pkt, back: b
     Some(v)
 }
 
-/// Shared lobby animations (only while someone's there). The gates are each session's own business.
+/// The lobby's own life: its animations, and the maps beside the gates.
 pub async fn ticker(hub: Arc<Hub>) {
+    tokio::join!(animate(hub.clone()), maps::painter(hub));
+}
+
+/// Shared lobby animations (only while someone's there). The gates are each session's own business.
+async fn animate(hub: Arc<Hub>) {
     let mut tick = tokio::time::interval(Duration::from_millis(1000));
     let mut n: u64 = 0;
     loop {
