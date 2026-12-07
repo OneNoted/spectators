@@ -299,8 +299,11 @@ impl Terrain {
         self.set_world(world_key(self.world_id.as_deref(), hashed_seed));
     }
 
-    /// The tap says when the subject received the packets that follow.
+    /// The tap says when the subject received the packets that follow. Live, our reading of its
+    /// clock only moves forward: a message that took longer to reach us than the last one must not
+    /// date an update before the chunk it changes.
     pub fn set_time(&mut self, unix: u64) {
+        let unix = if self.replaying || self.clock.is_none() { unix } else { unix.max(self.stamp()) };
         self.clock = Some((unix, std::time::Instant::now()));
     }
     /// A feed session starts by replaying what the subject received before the tap connected.
@@ -805,6 +808,17 @@ mod tests {
         t.set_time(u64::from(now() + 86_400) * 1000);
         t.insert(DIM, 3, 3, &chunk(3, 3));
         assert!(t.store(DIM).unwrap().seen(3, 3).unwrap().unwrap() <= now(), "nothing is seen in the future");
+    }
+
+    #[test]
+    fn a_delayed_time_message_does_not_date_an_update_before_its_chunk() {
+        let (_dir, _archive, mut t, _rx) = archived();
+        let now = unix_millis();
+        t.set_time(now - 10);
+        t.insert(DIM, 0, 0, &chunk(0, 0));
+        t.set_time(now - 50); // the next one spent longer on its way to us
+        assert!(t.patch(DIM, 0, 0, &block(1, 64, 1, 9)));
+        assert_eq!(t.get(DIM, 0, 0).unwrap().1.len(), 1, "the update is kept on top of the chunk");
     }
 
     #[test]
