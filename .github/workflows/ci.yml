@@ -12,9 +12,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.96.1 --profile minimal --component rustfmt,clippy
-      - run: cargo +1.96.1 fmt --check
-      - run: cargo +1.96.1 clippy --locked --all-targets -- -D warnings
-      - run: cargo +1.96.1 test --locked
+      - run: cargo +1.96.1 fmt --all --check
+      - run: cargo +1.96.1 clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo +1.96.1 test --locked --workspace
       - if: runner.os == 'Windows'
         name: Exercise Windows server and control pipe
         shell: pwsh
@@ -41,6 +41,21 @@ jobs:
           } finally {
             if (!$server.HasExited) { Stop-Process -Id $server.Id }
           }
+
+  web:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bun test
+      - run: bun run build
 
   mod:
     runs-on: ubuntu-24.04

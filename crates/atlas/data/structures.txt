@@ -1,0 +1,32 @@
+# What a chunk's points of interest say about the structure it belongs to.
+#   <structure> <condition>...      every condition must hold within one chunk
+# Conditions: `<kind>` (at least one), `<kind>>=<n>`, `<kind>=<detail>` (a spawner's mob),
+# `y<<n>` / `y>=<n>` (height of the first condition's point). The first matching line per
+# structure wins; a chunk can match several structures.
+village bell
+library bookshelf>=12
+stronghold end_portal_frame
+stronghold end_portal
+trial_chamber trial_spawner
+trial_chamber vault
+ancient_city reinforced_deepslate
+ancient_city sculk_shrieker>=2
+dungeon spawner=zombie
+dungeon spawner=skeleton
+dungeon spawner=spider
+mineshaft spawner=cave_spider
+mineshaft rail>=6 cobweb y<64
+fortress spawner=blaze
+fortress nether_brick_fence>=8
+bastion gilded_blackstone>=4
+bastion spawner=magma_cube
+geode budding_amethyst
+portal nether_portal
+ruined_portal crying_obsidian y>=-64
+monument prismarine_bricks>=64 sea_lantern
+end_city purpur>=64
+end_gateway end_gateway
+base beacon
+base enchanting_table
+base ender_chest
+base bed>=1 chest>=2

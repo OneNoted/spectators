@@ -1,0 +1,496 @@
+use super::{
+    dir,
+    queries::{self as q, bad, missing, Problem, Window},
+    seed, send, Event, Map,
+};
+use crate::{hub::Hub, terrain::now};
+use anyhow::Result;
+use axum::{
+    extract::{rejection::JsonRejection, ConnectInfo, Path, Query, State},
+    http::{header, HeaderMap, StatusCode, Uri},
+    middleware::{self, Next},
+    response::{
+        sse::{Event as SseEvent, KeepAlive},
+        IntoResponse, Response, Sse,
+    },
+    routing::{get, put},
+    Json, Router,
+};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    convert::Infallible,
+    net::{IpAddr, Ipv6Addr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
+use subtle::ConstantTimeEq;
+use tokio::sync::{broadcast, oneshot, watch};
+
+#[derive(Clone)]
+struct App {
+    map: Arc<Map>,
+    hub: Arc<Hub>,
+    subject: watch::Receiver<Option<Value>>,
+}
+struct Error(anyhow::Error);
+impl From<anyhow::Error> for Error {
+    fn from(e: anyhow::Error) -> Self {
+        Self(e)
+    }
+}
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        let (status, msg) = if let Some(p) = self.0.downcast_ref::<Problem>() {
+            (p.0, p.1.clone())
+        } else {
+            tracing::warn!("map request failed: {:#}", self.0);
+            (StatusCode::INTERNAL_SERVER_ERROR, "map request failed".into())
+        };
+        (status, Json(json!({"error":msg}))).into_response()
+    }
+}
+type Reply<T> = std::result::Result<T, Error>;
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Reply<T> {
+    tokio::task::spawn_blocking(f).await.map_err(|e| Error(e.into()))?.map_err(Error)
+}
+async fn read(map: Arc<Map>, f: impl FnOnce(&Map, &Connection) -> Result<Value> + Send + 'static) -> Reply<Json<Value>> {
+    blocking(move || {
+        let mut reader = map.reader.lock().unwrap();
+        let tx = reader.transaction()?;
+        let v = f(&map, &tx)?;
+        tx.commit()?;
+        Ok(Json(v))
+    })
+    .await
+}
+fn host_part(value: &str) -> Option<&str> {
+    let (host, suffix) = if let Some(value) = value.strip_prefix('[') {
+        let (host, suffix) = value.split_once(']')?;
+        host.parse::<Ipv6Addr>().ok()?;
+        (host, suffix)
+    } else {
+        let at = value.find(':').unwrap_or(value.len());
+        let (host, suffix) = value.split_at(at);
+        if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_')) {
+            return None;
+        }
+        (host, suffix)
+    };
+    if !suffix.is_empty() {
+        let port = suffix.strip_prefix(':')?;
+        if !port.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        port.parse::<u16>().ok()?;
+    }
+    Some(host)
+}
+fn host(headers: &HeaderMap) -> Option<&str> {
+    let mut values = headers.get_all(header::HOST).iter();
+    let value = values.next()?.to_str().ok()?;
+    if values.next().is_some() {
+        return None;
+    }
+    host_part(value)
+}
+fn loopback(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+async fn check_host(State(map): State<Arc<Map>>, req: axum::extract::Request, next: Next) -> Response {
+    let valid = host(req.headers()).is_some_and(|host| {
+        loopback(host)
+            || host_part(&map.cfg.listen)
+                .is_some_and(|name| name.eq_ignore_ascii_case(host) && !name.parse::<IpAddr>().is_ok_and(|ip| ip.is_unspecified()))
+            || map.cfg.allowed_hosts.iter().any(|name| {
+                name.eq_ignore_ascii_case(host)
+                    || name.strip_prefix('[').and_then(|n| n.strip_suffix(']')).is_some_and(|n| n.eq_ignore_ascii_case(host))
+            })
+    });
+    if valid {
+        next.run(req).await
+    } else {
+        (StatusCode::MISDIRECTED_REQUEST, Json(json!({"error":"unrecognised Host; configure [map] allowed_hosts"}))).into_response()
+    }
+}
+fn allowed(map: &Map, headers: &HeaderMap, peer: SocketAddr) -> bool {
+    if !same_origin(headers) {
+        return false;
+    }
+    let Some(token) = &map.cfg.edit_token else { return peer.ip().is_loopback() && host(headers).is_some_and(loopback) };
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .is_some_and(|s| bool::from(token.as_bytes().ct_eq(s.as_bytes())))
+}
+fn same_origin(h: &HeaderMap) -> bool {
+    h.get(header::ORIGIN).is_none_or(|origin| {
+        let Some(uri) = origin.to_str().ok().and_then(|s| s.parse::<Uri>().ok()) else { return false };
+        matches!(uri.scheme_str(), Some("http" | "https"))
+            && uri.authority().zip(h.get(header::HOST)).is_some_and(|(a, b)| b.to_str().is_ok_and(|v| v.eq_ignore_ascii_case(a.as_str())))
+    })
+}
+fn authorize(app: &App, h: &HeaderMap, peer: SocketAddr) -> Reply<()> {
+    if allowed(&app.map, h, peer) {
+        Ok(())
+    } else {
+        Err(Error(Problem(StatusCode::FORBIDDEN, "marker editing denied".into()).into()))
+    }
+}
+async fn info(State(a): State<App>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap) -> Reply<Json<Value>> {
+    let current = {
+        let w = a.hub.world.state();
+        w.terrain.world().filter(|_| w.ready).cloned()
+    };
+    let can_edit = allowed(&a.map, &h, peer);
+    read(a.map, move |map, db| q::info(map, db, current.as_deref(), can_edit)).await
+}
+async fn biomes(State(a): State<App>, Path(w): Path<String>) -> Reply<Json<Value>> {
+    read(a.map, move |_, db| q::biomes(db, &w)).await
+}
+#[derive(Default, Deserialize)]
+struct Filters {
+    near: Option<String>,
+    bbox: Option<String>,
+    limit: Option<usize>,
+    set: Option<String>,
+    kinds: Option<String>,
+}
+fn coords<const N: usize>(s: Option<&str>) -> Result<[i32; N]> {
+    let nums =
+        s.unwrap_or("").split(',').map(|s| s.parse::<i32>().ok().filter(|n| n.unsigned_abs() <= 30_000_000)).collect::<Option<Vec<_>>>();
+    nums.and_then(|v| v.try_into().ok()).ok_or_else(|| bad("invalid or missing coordinates"))
+}
+async fn query(State(a): State<App>, Path((w, d, op)): Path<(String, String, String)>, Query(f): Query<Filters>) -> Reply<Json<Value>> {
+    let limit = f.limit.unwrap_or(if op == "explore" { 30 } else { 2000 });
+    if op == "structures" {
+        return blocking(move || {
+            let (reader, cache) = &mut *a.map.clusters.lock().unwrap();
+            let tx = reader.transaction()?;
+            let id = q::dimension(&tx, &w, &d)?;
+            let list = q::structures(&tx, cache, id, coords(f.near.as_deref())?, limit)?;
+            tx.commit()?;
+            Ok(Json(list))
+        })
+        .await;
+    }
+    read(a.map, move |map, db| {
+        let id = q::dimension(db, &w, &d)?;
+        match op.as_str() {
+            "tiles" => q::tile_index(db, id),
+            "pois" => q::pois(db, id, coords(f.bbox.as_deref())?, f.kinds.as_deref(), limit),
+            "grid" | "explore" => {
+                let window = if op == "grid" {
+                    Window::Grid(coords(f.bbox.as_deref())?)
+                } else {
+                    Window::Explore(coords(f.near.as_deref())?, limit)
+                };
+                q::grid(db, id, f.set.as_deref().unwrap_or(""), seed(&map.cfg, &w), window)
+            }
+            _ => Err(missing()),
+        }
+    })
+    .await
+}
+async fn tile(State(a): State<App>, Path((w, d, l, x, z)): Path<(String, String, i32, i32, i32)>) -> Reply<Response> {
+    let bytes = blocking(move || {
+        q::dimension(&a.map.reader.lock().unwrap(), &w, &d)?;
+        q::tile(&a.map.root, &w, &d, l, x, z)
+    })
+    .await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::CONTENT_ENCODING, "gzip"),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize, Serialize)]
+struct Draft {
+    x: i32,
+    y: Option<i32>,
+    z: i32,
+    label: String,
+    color: String,
+    note: String,
+}
+impl Draft {
+    fn validate(&self) -> Result<()> {
+        if !(1..=60).contains(&self.label.chars().count()) {
+            return Err(bad("label must be 1 to 60 characters"));
+        }
+        if self.note.chars().count() > 400 {
+            return Err(bad("note exceeds 400 characters"));
+        }
+        if self.color.len() != 7 || !self.color.starts_with('#') || !self.color.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit) {
+            return Err(bad("color must be #rrggbb"));
+        }
+        if [self.x, self.y.unwrap_or(0), self.z].iter().any(|v| v.unsigned_abs() > 30_000_000) {
+            return Err(bad("marker outside world bounds"));
+        }
+        Ok(())
+    }
+}
+fn marker(r: &Row) -> rusqlite::Result<Value> {
+    Ok(
+        json!({"id":r.get::<_,i64>(0)?,"x":r.get::<_,i32>(1)?,"y":r.get::<_,Option<i32>>(2)?,"z":r.get::<_,i32>(3)?,"label":r.get::<_,String>(4)?,"color":r.get::<_,String>(5)?,"note":r.get::<_,String>(6)?}),
+    )
+}
+async fn markers(State(a): State<App>, Path((w, d)): Path<(String, String)>) -> Reply<Json<Value>> {
+    read(a.map, move |_, db| {
+        q::dimension(db, &w, &d)?;
+        Ok(Value::Array(q::rows(
+            db,
+            "SELECT id,x,y,z,label,color,note FROM marker WHERE world=? AND dimension=? ORDER BY id",
+            params![w, d],
+            marker,
+        )?))
+    })
+    .await
+}
+enum Change {
+    Add(String, String, Draft),
+    Update(i64, Draft),
+    Delete(i64),
+}
+pub struct Edit {
+    change: Change,
+    reply: oneshot::Sender<Result<Value>>,
+}
+impl Edit {
+    pub fn apply(self, db: &mut Connection, events: &broadcast::Sender<Event>) -> Result<()> {
+        let result = (|| -> Result<_> {
+            let (w, d, id) = match self.change {
+                Change::Add(w, d, m) => {
+                    q::dimension(db, &w, &d)?;
+                    db.execute(
+                        "INSERT INTO marker(world,dimension,x,y,z,label,color,note,created) VALUES(?,?,?,?,?,?,?,?,?)",
+                        params![w, d, m.x, m.y, m.z, m.label, m.color, m.note, now()],
+                    )?;
+                    (w, d, Some(db.last_insert_rowid()))
+                }
+                Change::Update(id, _) | Change::Delete(id) => {
+                    let (w, d) = db
+                        .query_row("SELECT world,dimension FROM marker WHERE id=?", [id], |r| {
+                            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                        })
+                        .optional()?
+                        .ok_or_else(missing)?;
+                    if let Change::Update(_, m) = self.change {
+                        db.execute(
+                            "UPDATE marker SET x=?,y=?,z=?,label=?,color=?,note=? WHERE id=?",
+                            params![m.x, m.y, m.z, m.label, m.color, m.note, id],
+                        )?;
+                        (w, d, Some(id))
+                    } else {
+                        db.execute("DELETE FROM marker WHERE id=?", [id])?;
+                        (w, d, None)
+                    }
+                }
+            };
+            let value = if let Some(id) = id {
+                db.query_row("SELECT id,x,y,z,label,color,note FROM marker WHERE id=?", [id], marker)?
+            } else {
+                Value::Null
+            };
+            Ok((w, d, value))
+        })();
+        let answer = match result {
+            Ok((world, dimension, value)) => {
+                db.execute_batch("COMMIT; BEGIN")?;
+                send(events, "markers", json!({"world":world,"dimension":dimension}));
+                Ok(value)
+            }
+            Err(e) => {
+                db.execute_batch("ROLLBACK; BEGIN")?;
+                Err(e)
+            }
+        };
+        let _ = self.reply.send(answer);
+        Ok(())
+    }
+}
+async fn edit(a: App, change: Change) -> Reply<Json<Value>> {
+    let (reply, rx) = oneshot::channel();
+    a.map.edits.send(Edit { change, reply }).map_err(|_| Error(anyhow::anyhow!("map index offline")))?;
+    Ok(Json(rx.await.map_err(|e| Error(e.into()))??))
+}
+fn require_json(h: &HeaderMap) -> Reply<()> {
+    if !h
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/json"))
+    {
+        return Err(Error(Problem(StatusCode::UNSUPPORTED_MEDIA_TYPE, "expected application/json".into()).into()));
+    }
+    Ok(())
+}
+fn draft(h: &HeaderMap, body: std::result::Result<Json<Draft>, JsonRejection>) -> Reply<Draft> {
+    require_json(h)?;
+    let Json(m) = body.map_err(|e| Error(Problem(e.status(), e.body_text()).into()))?;
+    m.validate()?;
+    Ok(m)
+}
+async fn add(
+    State(a): State<App>,
+    Path((w, d)): Path<(String, String)>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    body: std::result::Result<Json<Draft>, JsonRejection>,
+) -> Reply<Json<Value>> {
+    authorize(&a, &h, peer)?;
+    edit(a, Change::Add(w, d, draft(&h, body)?)).await
+}
+async fn update(
+    State(a): State<App>,
+    Path(id): Path<i64>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    body: std::result::Result<Json<Draft>, JsonRejection>,
+) -> Reply<Json<Value>> {
+    authorize(&a, &h, peer)?;
+    edit(a, Change::Update(id, draft(&h, body)?)).await
+}
+async fn delete(
+    State(a): State<App>,
+    Path(id): Path<i64>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    body: bytes::Bytes,
+) -> Reply<StatusCode> {
+    authorize(&a, &h, peer)?;
+    if !body.is_empty() {
+        require_json(&h)?;
+        serde_json::from_slice::<Value>(&body).map_err(|_| Error(bad("invalid JSON body")))?;
+    }
+    let _ = edit(a, Change::Delete(id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn subject(hub: &Hub) -> Option<Value> {
+    let w = hub.world.state();
+    if !w.ready {
+        return None;
+    }
+    let p = w.pose?;
+    Some(
+        json!({"world":&**w.terrain.world()?,"dimension":dir(&w.dimension),"name":w.subject.as_ref()?.username,"x":p.x,"y":p.y,"z":p.z,"yaw":p.yaw,"live":true}),
+    )
+}
+async fn events(State(a): State<App>) -> impl IntoResponse {
+    let mut updates = a.map.events.subscribe();
+    let mut pose = a.subject;
+    Sse::new(async_stream::stream! {
+        let first=pose.borrow_and_update().clone();
+        if let Some(s)=first{yield Ok::<_,Infallible>(SseEvent::default().event("subject").data(s.to_string()));}
+        loop{tokio::select!{
+            changed=pose.changed()=>{
+                if changed.is_err(){break}
+                let value=pose.borrow_and_update().clone();
+                if let Some(s)=value{yield Ok(SseEvent::default().event("subject").data(s.to_string()));}
+            }
+            result=updates.recv()=>match result{
+                Ok((name,data))=>yield Ok(SseEvent::default().event(name).data(&*data)),
+                Err(broadcast::error::RecvError::Lagged(_))=>yield Ok(SseEvent::default().event("resync").data("{}")),
+                Err(broadcast::error::RecvError::Closed)=>break,
+            },
+        }}
+    })
+    .keep_alive(KeepAlive::new().interval(Duration::from_secs(20)))
+}
+type Asset = (&'static str, &'static str, &'static str, &'static [u8]);
+const ASSETS: &[Asset] = include!(concat!(env!("OUT_DIR"), "/map_assets.rs"));
+async fn asset(uri: Uri, h: HeaderMap) -> Reply<Response> {
+    let name = uri.path().trim_start_matches('/');
+    let name = if name.is_empty() { "index.html" } else { name };
+    let &(_, mime, tag, data) = ASSETS.iter().find(|f| f.0 == name).ok_or_else(missing)?;
+    let mut r = if h
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|s| matches!(s.trim(), "*") || s.trim().trim_start_matches("W/") == tag))
+    {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        data.into_response()
+    };
+    r.headers_mut().insert(header::CONTENT_TYPE, mime.parse().unwrap());
+    r.headers_mut().insert(header::ETAG, tag.parse().unwrap());
+    r.headers_mut().insert(header::CACHE_CONTROL, "no-cache".parse().unwrap());
+    if name == "index.html" {
+        r.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:".parse().unwrap(),
+        );
+    }
+    Ok(r)
+}
+async fn errors(req: axum::extract::Request, next: Next) -> Response {
+    let r = next.run(req).await;
+    if (r.status().is_client_error() || r.status().is_server_error())
+        && r.headers().get(header::CONTENT_TYPE).is_none_or(|v| v != "application/json")
+    {
+        let status = r.status();
+        let bytes = axum::body::to_bytes(r.into_body(), 8192).await.unwrap_or_default();
+        let msg =
+            if bytes.is_empty() { status.canonical_reason().unwrap_or("request failed").into() } else { String::from_utf8_lossy(&bytes) };
+        return (status, Json(json!({"error":msg}))).into_response();
+    }
+    r
+}
+pub(super) fn router(map: Arc<Map>, hub: Arc<Hub>, subject: watch::Receiver<Option<Value>>) -> Router {
+    Router::new()
+        .route("/", get(asset))
+        .route("/map.js", get(asset))
+        .route("/map.css", get(asset))
+        .route("/api/info", get(info))
+        .route("/api/events", get(events))
+        .route("/api/blocks", get(|State(a): State<App>| async move { Json(a.map.blocks.clone()) }))
+        .route(
+            "/api/palette",
+            get(|State(a): State<App>| async move { ([(header::CONTENT_TYPE, "application/octet-stream")], a.map.palette.clone()) }),
+        )
+        .route("/api/w/{world}/biomes", get(biomes))
+        .route("/api/w/{world}/{dim}/markers", get(markers).post(add))
+        .route("/api/markers/{id}", put(update).delete(delete))
+        .route("/api/w/{world}/{dim}/tile/{level}/{x}/{z}", get(tile))
+        .route("/api/w/{world}/{dim}/{op}", get(query))
+        .layer(middleware::from_fn(errors))
+        .layer(middleware::from_fn_with_state(map.clone(), check_host))
+        .with_state(App { map, hub, subject })
+}
+pub async fn serve(listener: tokio::net::TcpListener, map: Arc<Map>, hub: Arc<Hub>) -> Result<()> {
+    let (tx, rx) = watch::channel(None);
+    let app = router(map, hub.clone(), rx);
+    let poll = async move {
+        let mut interval = tokio::time::interval(Duration::from_millis(250));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            let live = subject(&hub);
+            tx.send_if_modified(|previous| {
+                if let Some(s) = live {
+                    if previous.as_ref() != Some(&s) {
+                        *previous = Some(s);
+                        return true;
+                    }
+                } else if let Some(s) = previous {
+                    if s["live"] == true {
+                        s["live"] = false.into();
+                        return true;
+                    }
+                }
+                false
+            });
+        }
+    };
+    tokio::select! {
+        r=axum::serve(listener,app.into_make_service_with_connect_info::<SocketAddr>())=>Ok(r?),
+        ()=poll=>Ok(()),
+    }
+}

@@ -77,7 +77,8 @@ fn run(hub: &Hub, line: &str) -> String {
             let live = if hub.world_ready() { "live" } else { "offline" };
             let watching = hub.watching();
             let who = if watching.is_empty() { String::new() } else { format!(": {}", watching.join(", ")) };
-            format!("{} is {live}; {} watching{who}; {} chunks cached", hub.subject_name(), watching.len(), hub.cached_chunks())
+            let stored = hub.archive().map_or(String::new(), |a| format!(", {} written to the archive this run", a.stats().puts));
+            format!("{} is {live}; {} watching{who}; {} chunks loaded{stored}", hub.subject_name(), watching.len(), hub.live_chunks())
         }
         "pending" => match hub.pending() {
             p if p.is_empty() => "nobody is waiting".into(),

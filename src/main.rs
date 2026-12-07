@@ -13,6 +13,7 @@ mod control;
 mod feed;
 mod hub;
 mod lobby;
+mod map;
 mod net;
 mod protocol;
 mod session;
@@ -40,6 +41,17 @@ struct Cli {
 enum Cmd {
     /// Run the cam (the default).
     Run,
+    /// Maintain or benchmark the world map.
+    Map {
+        #[arg(required = true)]
+        words: Vec<String>,
+        /// Number of synthetic chunks for the benchmark.
+        #[arg(long)]
+        chunks: Option<u32>,
+        /// Empty directory for the benchmark archive and map.
+        #[arg(long)]
+        dir: Option<String>,
+    },
     /// Talk to a running cam: status, pending, approve <player>, deny <player>, revoke <player>, kick <player>, approved.
     Ctl {
         #[arg(required = true)]
@@ -52,6 +64,15 @@ fn main() -> Result<()> {
     let cfg = config::Config::load(&cli.config)?;
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     match cli.command.unwrap_or(Cmd::Run) {
+        Cmd::Map { mut words, chunks, dir } => {
+            if let Some(n) = chunks {
+                words.extend(["--chunks".into(), n.to_string()]);
+            }
+            if let Some(path) = dir {
+                words.extend(["--dir".into(), path]);
+            }
+            map::command(&cfg, &words)
+        }
         Cmd::Ctl { words } => {
             println!("{}", runtime.block_on(control::client(&cfg.control_socket(), &words))?);
             Ok(())
@@ -66,10 +87,43 @@ fn main() -> Result<()> {
     }
 }
 
+/// The world archive lives in `<data>/world`. If it can't be opened the cam still runs, showing
+/// only what the subject has loaded.
+fn open_archive(cfg: &config::Config) -> Option<Arc<spectators_archive::Archive>> {
+    let options = spectators_archive::Options { cache_bytes: cfg.archive.cache_mb << 20, ..Default::default() };
+    match spectators_archive::Archive::open(&cfg.data_dir.join("world"), options) {
+        Ok(a) => Some(Arc::new(a)),
+        Err(e) => {
+            tracing::warn!("the world archive is unavailable ({e}); chunks won't be kept");
+            None
+        }
+    }
+}
+
 async fn run(cfg: config::Config) -> Result<()> {
     let admission = Arc::new(tokio::sync::Semaphore::new(32));
     let listener = tokio::net::TcpListener::bind(&cfg.listen).await?;
-    let hub = Arc::new(hub::Hub::new(&cfg));
+    let archive = cfg.archive.enabled.then(|| open_archive(&cfg)).flatten();
+    let (map, index) = if let Some(a) = archive.as_ref().filter(|_| cfg.map.enabled) {
+        match map::Map::start(&cfg, a.clone()) {
+            Ok((map, tx)) => (Some(map), Some(tx)),
+            Err(e) => {
+                tracing::warn!("world map unavailable: {e:#}");
+                (None, None)
+            }
+        }
+    } else {
+        (None, None)
+    };
+    let hub = Arc::new(hub::Hub::new(&cfg, archive, index));
+    if let Some(map) = map.clone() {
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            if let Err(e) = map.serve(hub).await {
+                tracing::warn!("world map HTTP server: {e:#}");
+            }
+        });
+    }
     tracing::info!(
         "listening on {} ({} mode{}), feed {}",
         cfg.listen,
@@ -81,7 +135,7 @@ async fn run(cfg: config::Config) -> Result<()> {
         tracing::warn!("offline mode on a public address: anyone can claim any name, including an admin's");
     }
 
-    tokio::spawn(feed::run(hub.clone(), cfg.feed));
+    let feeder = tokio::spawn(feed::run(hub.clone(), cfg.feed));
     tokio::spawn(hub.clone().ticker());
     tokio::spawn(lobby::ticker(hub.clone()));
     let socket = cfg.control_socket.clone().unwrap_or_else(config::default_socket);
@@ -121,6 +175,11 @@ async fn run(cfg: config::Config) -> Result<()> {
         }
     }
     tracing::info!("saving terrain and shutting down");
+    feeder.abort();
+    let _ = feeder.await;
     hub.save_terrain();
+    if let Some(map) = map {
+        map.close();
+    }
     Ok(())
 }

@@ -1,0 +1,21 @@
+# Structure placement in Minecraft 26.3 (data/minecraft/worldgen/structure_set/*.json in the game jar).
+# name dimension spacing separation salt spread [frequency method]
+# Each `spacing`x`spacing`-chunk grid cell holds at most one candidate, inside its first
+# (spacing - separation) chunks on both axes. Strongholds use concentric rings and are not listed.
+abandoned_camp overworld 37 8 91231127 linear
+ancient_cities overworld 24 8 20083232 linear
+desert_pyramids overworld 32 8 14357617 linear
+end_cities the_end 20 11 10387313 triangular
+igloos overworld 32 8 14357618 linear
+jungle_temples overworld 32 8 14357619 linear
+nether_complexes the_nether 27 4 30084232 linear
+ocean_monuments overworld 32 5 10387313 triangular
+ocean_ruins overworld 20 8 14357621 linear
+pillager_outposts overworld 32 8 165745296 linear 0.2 legacy_type_1
+ruined_portals overworld 40 15 34222645 linear
+shipwrecks overworld 24 4 165745295 linear
+swamp_huts overworld 32 8 14357620 linear
+trail_ruins overworld 34 8 83469867 linear
+trial_chambers overworld 34 12 94251327 linear
+villages overworld 34 8 10387312 linear
+woodland_mansions overworld 80 20 10387319 triangular

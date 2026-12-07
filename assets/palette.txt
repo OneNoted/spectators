@@ -1,0 +1,454 @@
+# The map's own block colours: `<pattern> <#rrggbb> [tint]`. The first matching line wins.
+# `*` matches any run of characters. `{a,b}` is not supported: one pattern per line.
+# Tints multiply the colour by the biome's grass, foliage or water colour.
+# These are hand-picked for a top-down relief map. They are not taken from game textures.
+# To use colours measured from your own game jar instead, see `spectators map palette`.
+
+# ---- nothing to draw
+air #000000
+cave_air #000000
+void_air #000000
+barrier #000000
+light #000000
+structure_void #000000
+
+# ---- ground cover that takes the biome's colour
+grass_block #969696 grass
+short_grass #8e8e8e grass
+tall_grass #8a8a8a grass
+fern #868686 grass
+large_fern #848484 grass
+bush #808080 grass
+sugar_cane #a4b890 grass
+potted_fern #868686 grass
+vine #7c7c7c foliage
+oak_leaves #6e6e6e foliage
+jungle_leaves #727272 foliage
+acacia_leaves #747474 foliage
+dark_oak_leaves #646464 foliage
+mangrove_leaves #707070 foliage
+spruce_leaves #3f6239
+birch_leaves #6f8f4a
+cherry_leaves #f0b3cc
+pale_oak_leaves #8f968f
+azalea_leaves #5f8a3a
+flowering_azalea_leaves #7d8f58
+red_poplar_leaves #b0432e
+orange_poplar_leaves #cf7a2a
+yellow_poplar_leaves #d9b83a
+leaf_litter #8a6a40
+lily_pad #2f7a35
+water #3f76e4 water
+bubble_column #3f76e4 water
+water_cauldron #3f76e4 water
+seagrass #3f76e4 water
+tall_seagrass #3f76e4 water
+kelp #3f76e4 water
+kelp_plant #3f76e4 water
+
+# ---- earth
+dirt #866043
+coarse_dirt #77553b
+rooted_dirt #8a6748
+podzol #6a4a25
+mycelium #6f6265
+dirt_path #94793f
+farmland #6b4526
+mud #3c3a3d
+packed_mud #8e6a4f
+mud_brick* #89674f
+muddy_mangrove_roots #4b3a2c
+mangrove_roots #4a3b29
+mangrove_propagule #4a6b2a
+clay #a0a6b3
+gravel #84807e
+suspicious_gravel #84807e
+sand #dbcfa3
+suspicious_sand #dbcfa3
+red_sand #be6621
+*red_sandstone* #ba631d
+*sandstone* #d8cb9b
+moss_block #596d2d
+moss_carpet #596d2d
+pale_moss* #6a6f66
+pale_hanging_moss #6a6f66
+snow #f9fefe
+snow_block #f9fefe
+powder_snow* #f2fafa
+ice #91b7fd
+packed_ice #8db4fa
+blue_ice #74a8fd
+frosted_ice #8cb5fc
+
+# ---- stone
+stone #7d7d7d
+smooth_stone* #9e9e9e
+stone_* #7a7a7a
+*stone_brick* #7a7979
+infested_* #7d7d7d
+cobblestone* #7f7f7f
+mossy_cobblestone* #6e7a61
+granite* #956756
+polished_granite* #9a6a59
+diorite* #bcbcbc
+polished_diorite* #c1c1c3
+andesite* #888888
+polished_andesite* #848686
+*deepslate_*_ore #55555a
+reinforced_deepslate #50534e
+*deepslate* #505053
+tuff* #6c6d66
+polished_tuff* #62685f
+chiseled_tuff* #5a5e57
+calcite #dfe0dc
+dripstone_block #866b5c
+pointed_dripstone #866b5c
+bedrock #555555
+obsidian #0f0a18
+crying_obsidian #2a0a5a
+*basalt #4a4a4f
+gilded_blackstone #382b26
+*blackstone* #2a232b
+bricks #966151
+brick_* #966151
+terracotta #985e43
+sulfur_spike #d7c65a
+*sulfur* #cdbb4e
+*cinnabar* #9c2f2b
+amethyst_block #8562bf
+budding_amethyst #8460ba
+*amethyst* #a57bd6
+
+# ---- ores and minerals
+coal_ore #696969
+iron_ore #88817a
+copper_ore #7c7d78
+gold_ore #91866a
+redstone_ore #8c6d6d
+emerald_ore #6c8873
+lapis_ore #667187
+diamond_ore #798d8c
+nether_gold_ore #73362a
+nether_quartz_ore #75413e
+ancient_debris #5f463a
+coal_block #101010
+iron_block #dcdcdc
+gold_block #f6d03d
+diamond_block #62ede4
+emerald_block #2acb57
+lapis_block #1e4389
+redstone_block #af1805
+netherite_block #423d3f
+raw_iron_block #a6876b
+raw_copper_block #9a6a4f
+raw_gold_block #dda92e
+*quartz* #ebe5de
+
+# ---- copper, by age
+waxed_oxidized_* #52a284
+oxidized_* #52a284
+waxed_weathered_* #6c996e
+weathered_* #6c996e
+waxed_exposed_* #a17d67
+exposed_* #a17d67
+waxed_* #c06b4f
+*copper* #c06b4f
+lightning_rod #c06b4f
+
+# ---- wood, by species
+stripped_oak_* #b1905a
+oak_log #6d5533
+oak_wood #6d5533
+petrified_oak_slab #a2824e
+oak_* #a2824e
+stripped_spruce_* #735531
+spruce_log #3a2710
+spruce_wood #3a2710
+spruce_* #725430
+stripped_birch_* #c4b077
+birch_log #d7d7d2
+birch_wood #d7d7d2
+birch_* #c0af79
+stripped_jungle_* #ab8454
+jungle_log #554319
+jungle_wood #554319
+jungle_* #a07351
+stripped_acacia_* #ae5c3b
+acacia_log #676157
+acacia_wood #676157
+acacia_* #a85a32
+stripped_cherry_* #d79195
+cherry_log #36212c
+cherry_wood #36212c
+cherry_* #e2b2ac
+stripped_dark_oak_* #483822
+dark_oak_log #3c2e1a
+dark_oak_wood #3c2e1a
+dark_oak_* #422b14
+stripped_pale_oak_* #f0e8e4
+pale_oak_log #57504d
+pale_oak_wood #57504d
+pale_oak_* #e3d9d8
+stripped_mangrove_* #773631
+mangrove_log #544329
+mangrove_wood #544329
+mangrove_* #753630
+stripped_poplar_* #cdbf9a
+poplar_log #8f8a78
+poplar_wood #8f8a78
+poplar_* #c9b98f
+stripped_bamboo_block #c1ad50
+bamboo_block #7f903a
+bamboo_sapling #5c8a25
+bamboo #5c8a25
+potted_bamboo #5c8a25
+bamboo_* #c1ad50
+stripped_crimson_* #89395a
+crimson_stem #5c3142
+crimson_hyphae #5c1919
+crimson_nylium #82201f
+crimson_fungus #a2251f
+crimson_roots #7e082a
+crimson_* #653147
+stripped_warped_* #39969a
+warped_stem #3a3a4d
+warped_hyphae #3a3b4e
+warped_nylium #2b7265
+warped_fungus #4a6d58
+warped_roots #148a7c
+warped_wart_block #167779
+warped_* #2b6963
+
+# ---- named before the colour families below
+blue_orchid #2fa5d4
+pink_petals #f0b3cc
+brown_mushroom* #94704f
+shulker_box #956794
+
+# ---- colours: wool, carpet, concrete, terracotta, glass, beds, banners, candles, shulker boxes
+white_*terracotta #d2b2a1
+orange_*terracotta #a15325
+magenta_*terracotta #95586c
+light_blue_*terracotta #716c89
+yellow_*terracotta #ba8523
+lime_*terracotta #677534
+pink_*terracotta #a14e4e
+gray_*terracotta #392a23
+light_gray_*terracotta #876a61
+cyan_*terracotta #565b5b
+purple_*terracotta #764556
+blue_*terracotta #4a3b5b
+brown_*terracotta #4d3323
+green_*terracotta #4c532a
+red_*terracotta #8f3d2e
+black_*terracotta #251610
+white_* #e9ecec
+orange_* #f07613
+magenta_* #bd44b3
+light_blue_* #3aafd9
+yellow_* #f8c627
+lime_* #70b919
+pink_* #ed8dac
+light_gray_* #8e8e86
+gray_* #3e4447
+cyan_* #158991
+purple_* #792aac
+blue_* #35399d
+brown_* #724728
+green_* #546d1b
+red_mushroom_block #c82e2d
+red_mushroom #c82e2d
+red_nether_brick* #450709
+red_tulip #b83a25
+red_shrub #9c3a2f
+red_* #a02722
+black_* #141519
+
+# ---- plants and crops
+wheat #a89a3c
+carrots #5e8d2a
+potatoes #5d9a33
+beetroots #5a8a3c
+mushroom_stem #cbc4b9
+*_stem #7a9a4a
+pumpkin #c57618
+carved_pumpkin #c57618
+jack_o_lantern #d68a1d
+melon #72922b
+hay_block #b5970c
+straw_bed #c9ac3a
+cactus* #55802c
+dead_bush #6b4e28
+short_dry_grass #bca66b
+tall_dry_grass #bca66b
+sweet_berry_bush #3f6a3a
+firefly_bush #56702f
+dandelion #e8d43a
+golden_dandelion #f2c21f
+poppy #c62a22
+allium #a877d6
+azure_bluet #d8dde0
+*_tulip #d0863f
+oxeye_daisy #d6d8d0
+cornflower #466cd9
+lily_of_the_valley #dfe6e0
+wither_rose #26301b
+torchflower* #d9882a
+pitcher_* #6f8fa8
+sunflower #e2b81c
+lilac #a57fa0
+rose_bush #8a2a26
+peony #d9a2c2
+wildflowers #d9c85a
+*eyeblossom #b96a2a
+spore_blossom #cf6aa0
+azalea #5f8a3a
+flowering_azalea #7d8f58
+*dripleaf* #5c8a2f
+cave_vines* #5a7a2a
+hanging_roots #a17a5c
+glow_lichen #70857a
+cocoa #8f5a2a
+nether_wart #7a1215
+nether_wart_block #720302
+nether_sprouts #14977c
+shroomlight #f09a48
+weeping_vines* #7b0f0d
+twisting_vines* #14917a
+chorus_* #5f395f
+*_sapling #4a6b2a
+potted_* #7a4a36
+flower_pot #7a4a36
+shelf_mushroom #a8845f
+*coral* #c9588f
+sea_pickle #5f6a2a
+sponge #c3c04a
+wet_sponge #aaa53f
+dried_kelp_block #32382a
+turtle_egg #e2e2c9
+sniffer_egg #8a3a2f
+frogspawn #6a5a4a
+resin* #d9621a
+chiseled_resin_bricks #c85a18
+
+# ---- nether and end
+netherrack #6f3533
+nether_brick* #2c161a
+*nether_bricks #2c161a
+soul_sand #51402f
+soul_soil #4b3a2e
+magma_block #8e3e1a
+glowstone #ab8354
+lava #d4610e
+lava_cauldron #d4610e
+fire #d98a1a
+soul_fire #36c0c4
+nether_portal #5a1fc0
+respawn_anchor #2a1250
+bone_block #d1cdb2
+end_stone* #dbde9e
+end_portal_frame #5b7a63
+end_portal #0a1420
+end_gateway #0a1420
+end_rod #e6dfd2
+purpur* #a97da9
+dragon_egg #0c090f
+dried_ghast #b8aea6
+creaking_heart #9a5a2a
+
+# ---- sculk and the deep
+sculk* #0c1d24
+calibrated_sculk_sensor #0c1d24
+ochre_froglight #f7e9a8
+verdant_froglight #e5f4e3
+pearlescent_froglight #f5efef
+
+# ---- sea
+dark_prismarine* #335b4b
+*prismarine* #639b93
+sea_lantern #acc7be
+conduit #9f8b71
+
+# ---- built things
+glass #c0d5d9
+glass_pane #c0d5d9
+tinted_glass #2c2630
+iron_bars #8a8c8c
+iron_chain #3a3f4a
+iron_door #c1c1c1
+iron_trapdoor #c1c1c1
+heavy_weighted_pressure_plate #dcdcdc
+light_weighted_pressure_plate #f6d03d
+*anvil #444444
+cauldron #4a494a
+hopper #4a4b4d
+torch #f2c64a
+wall_torch #f2c64a
+soul_torch #6ad5d8
+soul_wall_torch #6ad5d8
+redstone_* #96180c
+*lantern #c79a4a
+*campfire #b0703a
+tnt #b03a2a
+bookshelf #75603a
+chiseled_bookshelf #75603a
+crafting_table #77492d
+cartography_table #5a4632
+fletching_table #c1ac7a
+smithing_table #39394a
+loom #8d7353
+barrel #866440
+composter #70502a
+chest #a2742b
+trapped_chest #a2742b
+ender_chest #0f2a2a
+furnace #6e6e6e
+blast_furnace #505052
+smoker #55504a
+stonecutter #7a7772
+grindstone #8c8c8c
+lectern #a2824e
+bell #f0c43c
+jukebox #5d4030
+note_block #5a3b28
+enchanting_table #5a1a1a
+brewing_stand #7a6a5a
+beacon #76ddd7
+spawner #1b2a35
+trial_spawner #2f4a5a
+vault #3a4a52
+heavy_core #55585f
+crafter #6f6a6a
+dispenser #6e6e6e
+dropper #6e6e6e
+observer #636363
+piston* #998a6a
+sticky_piston #7a9a5a
+moving_piston #998a6a
+slime_block #70c05c
+honey_block #fbb934
+honeycomb_block #e5941d
+bee_nest #c59f4a
+beehive #b8935a
+target #e2aaa0
+lodestone #7a7b7f
+scaffolding #b0894a
+ladder #7c6037
+rail #7d7054
+*_rail #8a6a4a
+lever #6f5d4a
+tripwire* #8a8a8a
+repeater #a09d9c
+comparator #a6a1a0
+daylight_detector #82745e
+cake #f8e0d0
+candle #e8caa0
+candle_cake #f8e0d0
+cobweb #e4e9ea
+decorated_pot #7c4436
+*_head #8a8a8a
+*_skull #c9c9c0
+jigsaw #50465a
+structure_block #5a4a5a
+test_* #5a4a5a
+*command_block #b0806a

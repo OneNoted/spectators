@@ -9,6 +9,9 @@ anyone's reading of the format.
   test client) with the vanilla codecs, rebuilding the synced registries from the capture's own
   configuration packets, and reports any packet that doesn't decode cleanly.
 
+`Placement.java` prints random-spread candidates and obfuscated seeds for the atlas golden tests.
+`AtlasChunk.java` emits their synthetic chunk packet body as hex. Compile and run both like `Golden`.
+
 Setup: get the 26.3 server jar, run `java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --reports`
 once (it unpacks the real jar to `versions/26.3/` and its libraries to `libraries/`), then:
 

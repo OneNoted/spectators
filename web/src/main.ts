@@ -1,0 +1,789 @@
+// The map page: state, input and the panels around the map.
+
+import { Api, type Biome, type Blocks, type Cell, type Grid, type Info, type Marker, type Structure, type Subject, type World } from "./api";
+import { age, bounds, clampScale, formatHash, levelFor, parseHash, scaleBar, toWorld, zoomAt, type Camera, type Size } from "./camera";
+import { Renderer, type GpuTile, type Layer } from "./gl";
+import { glyphPath, label, Overlay, sealColour, type Hit } from "./overlay";
+import { TileStore, UNKNOWN } from "./tiles";
+
+const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}, children: (Node | string)[] = []): HTMLElementTagNameMap[K] => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
+const fmt = (n: number): string => Math.round(n).toLocaleString("en-US");
+const BANNERS = ["#b3261e", "#e08a1e", "#e2c12f", "#4f8a2a", "#2749a8", "#7a3fb0", "#f1e8cf", "#2b2118"];
+
+const params = new URLSearchParams(location.search);
+const embedded = params.has("embed");
+const api = new Api("", params.get("token") ?? localStorage.getItem("spectators.token"));
+
+const mapEl = $<HTMLDivElement>("map");
+const notice = $<HTMLDivElement>("notice");
+let renderer: Renderer;
+try {
+  renderer = new Renderer($<HTMLCanvasElement>("terrain"));
+} catch (e) {
+  notice.replaceChildren(el("h2", { textContent: "The map can't be drawn here" }), el("p", { textContent: e instanceof Error ? e.message : String(e) }));
+  notice.hidden = false;
+  throw e;
+}
+const overlay = new Overlay($<HTMLCanvasElement>("overlay"));
+
+// ---------------------------------------------------------------- state
+
+let info: Info | null = null;
+let blocks: Blocks | null = null;
+let stateBlock: Uint16Array | null = null;
+let biomes: Biome[] = [];
+let world: World | null = null;
+let dim = "";
+let camera: Camera = { x: 0, z: 0, scale: 1 };
+let size: Size = { w: 1, h: 1 };
+let structures: Structure[] = [];
+let markers: Marker[] = [];
+let subject: Subject | null = null;
+let grid: Grid | null = null;
+let exploreSet = "";
+let exploreList: Cell[] = [];
+let exploreSpacing = 34;
+const hiddenKinds = new Set<string>();
+let showPlaces = true;
+let chunkGrid = false;
+let follow = params.has("follow");
+let hover: [number, number] | null = null;
+let selected: Hit | null = null;
+type Tab = "found" | "pins" | "explore";
+let tab = "found" as Tab;
+let query = "";
+let fitted = false;
+let dirty = true;
+const pin = (() => {
+  const m = /^(-?\d+),(-?\d+)(?:,(.*))?$/.exec(params.get("pin") ?? "");
+  return m ? { x: Number(m[1]), z: Number(m[2]), label: m[3] ?? "" } : null;
+})();
+
+const invalidate = (): void => {
+  dirty = true;
+};
+const tiles = new TileStore<GpuTile>(api, renderer.upload, renderer.release, invalidate);
+
+// ---------------------------------------------------------------- drawing
+
+function frame(): void {
+  requestAnimationFrame(frame);
+  if (!dirty) return;
+  dirty = false;
+  const dpr = window.devicePixelRatio || 1;
+  renderer.resize(size, dpr);
+  const level = levelFor(camera.scale, dpr, tiles.maxLevel);
+  renderer.draw(camera, size, tiles.visible(camera, size, level));
+  overlay.draw({
+    camera,
+    size,
+    dpr,
+    structures: showPlaces ? structures : [],
+    hiddenKinds,
+    markers: showPlaces ? markers : [],
+    subject: subject && world && subject.world === world.id && subject.dimension === dim ? subject : null,
+    grid,
+    chunkGrid,
+    hover,
+    selected,
+    pin,
+  });
+  const bar = scaleBar(camera.scale, 120);
+  ($("bar").firstElementChild as HTMLElement).style.width = `${bar.px}px`;
+  ($("bar").lastElementChild as HTMLElement).textContent = `${fmt(bar.blocks)} blocks`;
+}
+
+function resize(): void {
+  size = { w: mapEl.clientWidth, h: mapEl.clientHeight };
+  invalidate();
+}
+
+let hashTimer = 0;
+function setCamera(next: Camera, opts: { keepFollow?: boolean } = {}): void {
+  camera = { x: next.x, z: next.z, scale: clampScale(next.scale) };
+  if (!opts.keepFollow && follow) setFollow(false);
+  invalidate();
+  clearTimeout(hashTimer);
+  hashTimer = window.setTimeout(() => {
+    history.replaceState(null, "", formatHash(dim, camera));
+    refreshNear();
+  }, 250);
+}
+function flyTo(x: number, z: number, minScale = 2): void {
+  setCamera({ x, z, scale: Math.max(camera.scale, minScale) });
+}
+function fit(): void {
+  const box = tiles.extent();
+  if (!box) return;
+  // keep the drawing clear of the legend when it is open beside the map
+  const legend = $("legend").getBoundingClientRect();
+  const inset = !embedded && size.w > 720 && !$("legend").classList.contains("folded") ? legend.right + 12 : 0;
+  const scale = Math.min(4, Math.min((size.w - inset) / (box[2] - box[0]), size.h / (box[3] - box[1])) * 0.9);
+  setCamera({ x: (box[0] + box[2]) / 2 - inset / 2 / scale, z: (box[1] + box[3]) / 2, scale });
+}
+
+// ---------------------------------------------------------------- data
+
+async function openDimension(next: string, view?: Camera): Promise<void> {
+  if (!world) return;
+  dim = next;
+  const d = world.dimensions.find((x) => x.id === dim);
+  renderer.heights = [d?.min_y ?? -64, d?.height ?? 384];
+  $<HTMLSelectElement>("dimension").value = dim;
+  structures = [];
+  markers = [];
+  grid = null;
+  selected = null;
+  closeCard();
+  fitted = !!view;
+  if (view) camera = view;
+  await tiles.open(world.id, dim).catch((e: unknown) => console.warn(String(e)));
+  if (!fitted) {
+    fitted = true;
+    if (subject?.live && subject.world === world.id && subject.dimension === dim) setCamera({ x: subject.x, z: subject.z, scale: 2 }, { keepFollow: true });
+    else fit();
+  }
+  history.replaceState(null, "", formatHash(dim, camera));
+  showEmpty();
+  await Promise.all([loadStructures(), loadMarkers()]);
+  refreshNear();
+}
+
+function showEmpty(): void {
+  if (tiles.count > 0 || !world) {
+    notice.hidden = true;
+    return;
+  }
+  notice.replaceChildren(
+    el("h2", { textContent: "Nothing mapped here yet" }),
+    el("p", { textContent: "The map fills in as the player you're watching loads chunks. Everything they see is kept, so it stays here after they leave." }),
+  );
+  notice.hidden = false;
+}
+
+async function loadStructures(): Promise<void> {
+  if (!world) return;
+  const [w, d] = [world.id, dim];
+  const list = await api.structures(w, d, [camera.x, camera.z]).catch(() => [] as Structure[]);
+  if (world?.id !== w || dim !== d) return;
+  structures = list;
+  renderPanel();
+  invalidate();
+}
+async function loadMarkers(): Promise<void> {
+  if (!world) return;
+  const [w, d] = [world.id, dim];
+  const list = await api.markers(w, d).catch(() => [] as Marker[]);
+  if (world?.id !== w || dim !== d) return;
+  markers = list;
+  renderPanel();
+  invalidate();
+}
+
+/** Things that depend on where the view is: the placement grid on screen and the explore list. */
+let nearToken = 0;
+async function refreshNear(): Promise<void> {
+  if (!world) return;
+  if (tab === "found" || tab === "pins") renderPanel();
+  if (!exploreSet) {
+    if (grid) {
+      grid = null;
+      invalidate();
+    }
+    return;
+  }
+  const token = ++nearToken;
+  const [x0, z0, x1, z1] = bounds(camera, size).map((v) => Math.floor(v / 16)) as [number, number, number, number];
+  const [w, d] = [world.id, dim];
+  const cellsOnScreen = ((x1 - x0) / exploreSpacing + 1) * ((z1 - z0) / exploreSpacing + 1);
+  const [onScreen, near] = await Promise.all([cellsOnScreen <= 600 ? api.grid(w, d, exploreSet, [x0, z0, x1, z1]).catch(() => null) : Promise.resolve(null), api.explore(w, d, exploreSet, [camera.x, camera.z]).catch(() => null)]);
+  if (token !== nearToken) return;
+  grid = onScreen;
+  if (near) {
+    exploreList = near.cells;
+    exploreSpacing = near.spacing;
+  }
+  if (tab === "explore") renderPanel();
+  invalidate();
+}
+
+// ---------------------------------------------------------------- the legend panel
+
+const distance = (x: number, z: number): number => Math.hypot(x - camera.x, z - camera.z);
+const seal = (kind: string): HTMLElement => {
+  const s = el("span", { className: "seal" });
+  s.style.background = sealColour(kind);
+  s.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="${glyphPath(kind)}"/></svg>`;
+  return s;
+};
+const far = (x: number, z: number): HTMLElement => el("span", { className: "far", textContent: `${fmt(distance(x, z))} m` });
+
+function renderPanel(): void {
+  const panel = $("panel");
+  const q = query.trim().toLowerCase();
+  const coords = /^(-?\d+)[\s,]+(?:(-?\d+)[\s,]+)?(-?\d+)$/.exec(query.trim());
+  const out: Node[] = [];
+
+  if (coords) {
+    const [x, z] = [Number(coords[1]), Number(coords[3])];
+    out.push(el("ul", { className: "places" }, [el("li", {}, [row(el("span", { className: "flag" }), `Go to ${fmt(x)}, ${fmt(z)}`, "", far(x, z), () => flyTo(x, z))])]));
+  } else if (tab === "found" || (q && tab !== "explore")) {
+    const counts = new Map<string, number>();
+    for (const s of structures) counts.set(s.kind, (counts.get(s.kind) ?? 0) + 1);
+    if (tab === "found" && !q) {
+      if (!structures.length) out.push(el("p", { textContent: "No structures found in the stored chunks yet. They're recognised from what's in a chunk: bells, bookshelves, spawners, portal frames and more." }));
+      else {
+        out.push(
+          el(
+            "div",
+            { className: "kinds" },
+            [...counts.entries()].map(([kind, n]) => {
+              const b = el("button", { className: "kind", title: `Show or hide ${label(kind)} on the map` }, [seal(kind), label(kind), el("span", { className: "n", textContent: String(n) })]);
+              b.setAttribute("aria-pressed", String(!hiddenKinds.has(kind)));
+              b.onclick = () => {
+                if (!hiddenKinds.delete(kind)) hiddenKinds.add(kind);
+                renderPanel();
+                invalidate();
+              };
+              return b;
+            }),
+          ),
+        );
+      }
+    }
+    const pins = q ? markers.filter((m) => m.label.toLowerCase().includes(q) || m.note.toLowerCase().includes(q)) : [];
+    const found = structures.filter((s) => !hiddenKinds.has(s.kind) && (!q || label(s.kind).includes(q) || s.detail.includes(q))).sort((a, b) => distance(a.x, a.z) - distance(b.x, b.z));
+    const items = [...pins.map(markerRow), ...found.slice(0, 80).map(structureRow)];
+    if (items.length) out.push(el("ul", { className: "places" }, items));
+    else if (q) out.push(el("p", { textContent: `Nothing called "${query.trim()}" yet. Try a kind of place, like village or spawner, or coordinates like 120 -340.` }));
+  } else if (tab === "pins") {
+    if (!markers.length) out.push(el("p", { textContent: info?.can_edit === false ? "No pins yet." : "No pins yet. Right-click the map (or press and hold) where you want one." }));
+    else out.push(el("ul", { className: "places" }, [...markers].sort((a, b) => distance(a.x, a.z) - distance(b.x, b.z)).map(markerRow)));
+  } else {
+    out.push(...explorePanel());
+  }
+  panel.replaceChildren(...out);
+}
+
+function row(icon: HTMLElement, name: string, sub: string, right: HTMLElement, go: () => void, current = false): HTMLElement {
+  const b = el("button", {}, [icon, el("span", { className: "name" }, sub ? [name + " ", el("small", { textContent: sub })] : [name]), right]);
+  if (current) b.setAttribute("aria-current", "true");
+  b.onclick = go;
+  return b;
+}
+function structureRow(s: Structure): HTMLElement {
+  const current = selected?.type === "structure" && selected.item === s;
+  return el("li", {}, [row(seal(s.kind), label(s.kind), s.detail ? label(s.detail) : "", far(s.x, s.z), () => select({ type: "structure", item: s }, true), current)]);
+}
+function markerRow(m: Marker): HTMLElement {
+  const flag = el("span", { className: "flag" });
+  flag.style.background = m.color;
+  return el("li", {}, [row(flag, m.label, m.note, far(m.x, m.z), () => select({ type: "marker", item: m }, true), selected?.type === "marker" && selected.item.id === m.id)]);
+}
+
+function explorePanel(): Node[] {
+  const sets = (info?.sets ?? []).filter((s) => dimName().endsWith(s.dimension));
+  const choose = el("select", { ariaLabel: "Kind of structure" }, [el("option", { value: "", textContent: "Choose a structure" }), ...sets.map((s) => el("option", { value: s.name, textContent: label(s.name), selected: s.name === exploreSet }))]);
+  choose.onchange = () => {
+    exploreSet = choose.value;
+    exploreList = [];
+    exploreSpacing = sets.find((s) => s.name === exploreSet)?.spacing ?? 34;
+    renderPanel();
+    void refreshNear();
+  };
+  const out: Node[] = [el("div", { className: "controls" }, [choose])];
+  const set = sets.find((s) => s.name === exploreSet);
+  if (!set) {
+    out.push(el("p", { textContent: "Most structures generate on a grid: at most one per cell, somewhere in a fixed part of it. Pick one to see which cells have been looked at and where it still pays to go." }));
+    return out;
+  }
+  const span = set.spacing - set.separation;
+  out.push(
+    el("p", {
+      textContent: `One candidate per ${set.spacing}×${set.spacing} chunks, inside the first ${span}×${span}. ${world?.seed_known ? "The seed is known, so each cell's exact spot is marked with a cross." : "Without the world seed, a cell counts as searched once that whole part has been seen."}`,
+    }),
+  );
+  const open = exploreList.filter((c) => !c.found && c.candidate_known !== true && c.known < c.total);
+  if (!exploreList.length) out.push(el("p", { textContent: "Looking…" }));
+  else if (!open.length) out.push(el("p", { textContent: "Every cell near here has been searched." }));
+  else {
+    out.push(
+      el(
+        "ul",
+        { className: "places" },
+        open.slice(0, 40).map((c) => {
+          const [x, z] = c.candidate ? [c.candidate[0] * 16 + 8, c.candidate[1] * 16 + 8] : [(c.cx * set.spacing + span / 2) * 16, (c.cz * set.spacing + span / 2) * 16];
+          const meter = el("span", { className: "meter", title: `${Math.round((c.known / c.total) * 100)}% seen` });
+          meter.style.setProperty("--share", `${(c.known / c.total) * 100}%`);
+          const what = c.candidate ? "exact spot, not seen" : `${Math.round((c.known / c.total) * 100)}% seen`;
+          return el("li", {}, [row(meter, `${fmt(x)}, ${fmt(z)}`, what, far(x, z), () => flyTo(x, z, 0.5))]);
+        }),
+      ),
+    );
+  }
+  return out;
+}
+
+const dimName = (): string => world?.dimensions.find((d) => d.id === dim)?.name ?? dim;
+
+// ---------------------------------------------------------------- selection card and context menu
+
+const card = $<HTMLDivElement>("card");
+function closeCard(): void {
+  card.hidden = true;
+}
+function place(node: HTMLElement, px: number, py: number): void {
+  node.hidden = false;
+  const r = node.getBoundingClientRect();
+  node.style.left = `${Math.max(8, Math.min(size.w - r.width - 8, px + 14))}px`;
+  node.style.top = `${Math.max(8, Math.min(size.h - r.height - 8, py + 14))}px`;
+}
+const copy = (text: string, button: HTMLButtonElement): void => {
+  void navigator.clipboard?.writeText(text).then(() => {
+    const was = button.textContent;
+    button.textContent = "Copied";
+    setTimeout(() => (button.textContent = was), 1200);
+  });
+};
+const act = (text: string, run: (b: HTMLButtonElement) => void): HTMLButtonElement => {
+  const b = el("button", { className: "quiet", textContent: text });
+  b.onclick = () => run(b);
+  return b;
+};
+
+function select(hit: Hit | null, fly = false): void {
+  selected = hit;
+  invalidate();
+  if (!hit) return closeCard();
+  const { x, z } = hit.type === "cell" ? { x: (hit.item.candidate?.[0] ?? 0) * 16 + 8, z: (hit.item.candidate?.[1] ?? 0) * 16 + 8 } : hit.item;
+  if (fly) flyTo(x, z);
+  const y = hit.type === "cell" ? null : hit.item.y;
+  const where = `${fmt(x)}, ${y === null ? "" : `${fmt(y)}, `}${fmt(z)}`;
+  const body: Node[] = [];
+  if (hit.type === "structure") {
+    const s = hit.item;
+    body.push(el("h3", { className: "kind", textContent: label(s.kind) }));
+    const facts = [s.detail && label(s.detail), s.chunks > 1 && `across ${s.chunks} chunks`].filter(Boolean).join(", ");
+    if (facts) body.push(el("p", { textContent: facts }));
+  } else if (hit.type === "marker") {
+    body.push(el("h3", { textContent: hit.item.label }));
+    if (hit.item.note) body.push(el("p", { textContent: hit.item.note }));
+  } else if (hit.type === "subject") {
+    body.push(el("h3", { textContent: hit.item.name }), el("p", { textContent: hit.item.live ? "Playing now" : "Last seen here" }));
+  } else {
+    body.push(el("h3", { textContent: `${label(exploreSet)} spot` }), el("p", { textContent: hit.item.found ? "Found." : hit.item.candidate_known ? "This chunk has been seen. If nothing is marked here, the biome didn't allow one." : "Nobody has seen this chunk yet." }));
+  }
+  body.push(el("p", { className: "num", textContent: where }));
+  const acts = el("div", { className: "acts" }, [act("Copy coordinates", (b) => copy(`${Math.round(x)} ${y === null ? "~" : Math.round(y)} ${Math.round(z)}`, b))]);
+  if (hit.type === "marker") acts.append(act("Edit pin", () => editPin(hit.item)));
+  else if (hit.type !== "subject") acts.append(act("Pin this", () => editPin({ x: Math.round(x), y, z: Math.round(z), label: hit.type === "structure" ? label(hit.item.kind) : label(exploreSet), color: BANNERS[0]!, note: "" })));
+  body.push(acts);
+  card.replaceChildren(...body);
+  const [px, py] = [(x - camera.x) * camera.scale + size.w / 2, (z - camera.z) * camera.scale + size.h / 2];
+  place(card, px, py);
+  if (tab !== "explore") renderPanel();
+}
+
+const menu = $<HTMLMenuElement>("context");
+function openMenu(px: number, py: number): void {
+  const [x, z] = toWorld(camera, size, px, py).map(Math.floor) as [number, number];
+  const y = readAt(x, z)?.height ?? null;
+  const item = (text: string, run: (b: HTMLButtonElement) => void, keep = false): HTMLElement => {
+    const b = el("button", { textContent: text });
+    b.onclick = () => {
+      run(b);
+      if (!keep) menu.hidden = true;
+    };
+    return el("li", {}, [b]);
+  };
+  menu.replaceChildren(
+    item("Add a pin here", () => editPin({ x, y, z, label: "", color: BANNERS[0]!, note: "" })),
+    item(`Copy ${x} ${y ?? "~"} ${z}`, (b) => copy(`${x} ${y ?? "~"} ${z}`, b), true),
+    item("Copy a link to this spot", (b) => copy(`${location.origin}${location.pathname}?pin=${x},${z}${formatHash(dim, { x, z, scale: camera.scale })}`, b), true),
+  );
+  place(menu, px - 10, py - 10);
+}
+
+// ---------------------------------------------------------------- pins
+
+const dialog = $<HTMLDialogElement>("pin-dialog");
+let editing: Marker | Omit<Marker, "id"> | null = null;
+const colours = $("pin-colours");
+for (const c of BANNERS) {
+  const input = el("input", { type: "radio", name: "pin-colour", value: c });
+  const swatch = el("span");
+  swatch.style.background = c;
+  colours.append(el("label", { title: c }, [input, swatch]));
+}
+function editPin(m: Marker | Omit<Marker, "id">): void {
+  editing = m;
+  closeCard();
+  const existing = "id" in m;
+  $("pin-title").textContent = existing ? "Edit pin" : "New pin";
+  $<HTMLInputElement>("pin-label").value = m.label;
+  $<HTMLInputElement>("pin-x").value = String(m.x);
+  $<HTMLInputElement>("pin-y").value = m.y === null ? "" : String(m.y);
+  $<HTMLInputElement>("pin-z").value = String(m.z);
+  $<HTMLTextAreaElement>("pin-note").value = m.note;
+  for (const r of colours.querySelectorAll<HTMLInputElement>("input")) r.checked = r.value === (BANNERS.includes(m.color) ? m.color : BANNERS[0]);
+  $("pin-delete").hidden = !existing;
+  $("pin-token-row").hidden = info?.can_edit !== false;
+  $("pin-error").textContent = info?.can_edit === false ? "This map is read-only from here. Enter its edit token to add pins." : "";
+  dialog.showModal();
+  $<HTMLInputElement>("pin-label").focus();
+}
+async function savePin(remove: boolean): Promise<void> {
+  if (!editing || !world) return;
+  const token = $<HTMLInputElement>("pin-token").value.trim();
+  if (token) {
+    api.setToken(token);
+    localStorage.setItem("spectators.token", token);
+  }
+  const y = $<HTMLInputElement>("pin-y").value;
+  const next = {
+    ...editing,
+    label: $<HTMLInputElement>("pin-label").value.trim(),
+    x: Math.round(Number($<HTMLInputElement>("pin-x").value)),
+    y: y === "" ? null : Math.round(Number(y)),
+    z: Math.round(Number($<HTMLInputElement>("pin-z").value)),
+    note: $<HTMLTextAreaElement>("pin-note").value.trim(),
+    color: colours.querySelector<HTMLInputElement>("input:checked")?.value ?? BANNERS[0]!,
+  };
+  try {
+    if (remove && "id" in next) await api.deleteMarker(next.id);
+    else if ("id" in next) await api.saveMarker(next);
+    else await api.addMarker(world.id, dim, next);
+    dialog.close();
+    selected = null;
+    await loadMarkers();
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    $("pin-token-row").hidden = !/^40[13]/.test(message);
+    $("pin-error").textContent = /^40[13]/.test(message) ? "That needs this map's edit token." : `The pin wasn't saved: ${message}`;
+  }
+}
+$<HTMLFormElement>("pin-form").onsubmit = (e) => {
+  e.preventDefault();
+  void savePin(false);
+};
+$("pin-delete").onclick = () => void savePin(true);
+$("pin-cancel").onclick = () => dialog.close();
+
+// ---------------------------------------------------------------- reading the map
+
+function readAt(x: number, z: number): { block: string; height: number; depth: number; biome: string; seen: number } | null {
+  const hit = tiles.at(x, z);
+  if (!hit) return null;
+  const { data } = hit.tile;
+  const state = data.block[hit.index]!;
+  if (state === UNKNOWN) return null;
+  const name = blocks && stateBlock ? (blocks.names[stateBlock[state] ?? 0] ?? "") : "";
+  return { block: name, height: data.height[hit.index]!, depth: data.depth[hit.index]!, biome: biomes[data.biome[hit.index]!]?.name ?? "", seen: data.seen[hit.chunk]! };
+}
+function updateReadout(): void {
+  if (!hover) return;
+  const [x, z] = [Math.floor(hover[0]), Math.floor(hover[1])];
+  const r = readAt(x, z);
+  $("coords").textContent = r ? `${fmt(x)}, ${fmt(r.height)}, ${fmt(z)}` : `${fmt(x)}, ${fmt(z)}`;
+  if (!r) {
+    $("what").textContent = tiles.count ? "Not seen yet" : "";
+    $("seen").textContent = "";
+    return;
+  }
+  const ground = r.depth > 0 ? `water, ${r.depth >= 255 ? "very deep" : `${r.depth} deep`}${r.block && r.block !== "air" ? ` over ${label(r.block)}` : ""}` : label(r.block);
+  $("what").textContent = [ground, r.biome && label(r.biome.replace(/^minecraft:/, ""))].filter(Boolean).join(" in ");
+  $("seen").textContent = r.seen ? `seen ${age(Date.now() / 1000 - r.seen)}` : "";
+}
+
+// ---------------------------------------------------------------- input
+
+const pointers = new Map<number, { x: number; y: number }>();
+let drag: { x: number; y: number; moved: number; pinch: number } | null = null;
+let hold = 0;
+const local = (e: { clientX: number; clientY: number }): [number, number] => {
+  const r = mapEl.getBoundingClientRect();
+  return [e.clientX - r.left, e.clientY - r.top];
+};
+
+mapEl.addEventListener("pointerdown", (e) => {
+  if (e.button === 2) return;
+  mapEl.setPointerCapture(e.pointerId);
+  const [x, y] = local(e);
+  pointers.set(e.pointerId, { x, y });
+  menu.hidden = true;
+  if (pointers.size === 1) {
+    drag = { x, y, moved: 0, pinch: 0 };
+    clearTimeout(hold);
+    if (e.pointerType === "touch") hold = window.setTimeout(() => drag && drag.moved < 6 && pointers.size === 1 && openMenu(x, y), 550);
+  } else if (pointers.size === 2 && drag) {
+    const [a, b] = [...pointers.values()] as [{ x: number; y: number }, { x: number; y: number }];
+    drag.pinch = Math.hypot(a.x - b.x, a.y - b.y);
+  }
+});
+mapEl.addEventListener("pointermove", (e) => {
+  const [x, y] = local(e);
+  const p = pointers.get(e.pointerId);
+  if (p && drag) {
+    if (pointers.size === 1) {
+      drag.moved += Math.abs(x - p.x) + Math.abs(y - p.y);
+      if (drag.moved > 3) {
+        mapEl.classList.add("dragging");
+        setCamera({ ...camera, x: camera.x - (x - p.x) / camera.scale, z: camera.z - (y - p.y) / camera.scale });
+        closeCard();
+      }
+    }
+    p.x = x;
+    p.y = y;
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()] as [{ x: number; y: number }, { x: number; y: number }];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (drag.pinch > 0 && d > 0) setCamera(zoomAt(camera, size, (a.x + b.x) / 2, (a.y + b.y) / 2, d / drag.pinch));
+      drag.pinch = d;
+      drag.moved += 10;
+    }
+    return;
+  }
+  hover = toWorld(camera, size, x, y);
+  mapEl.classList.toggle("pointing", !!overlay.pick(x, y));
+  updateReadout();
+  if (camera.scale >= 6) invalidate();
+});
+const release = (e: PointerEvent): void => {
+  const [x, y] = local(e);
+  pointers.delete(e.pointerId);
+  clearTimeout(hold);
+  if (pointers.size === 0 && drag) {
+    if (drag.moved <= 3 && menu.hidden) select(overlay.pick(x, y));
+    drag = null;
+    mapEl.classList.remove("dragging");
+  }
+};
+mapEl.addEventListener("pointerup", release);
+mapEl.addEventListener("pointercancel", release);
+mapEl.addEventListener("pointerleave", () => {
+  hover = null;
+  invalidate();
+});
+mapEl.addEventListener(
+  "wheel",
+  (e) => {
+    e.preventDefault();
+    const [x, y] = local(e);
+    const step = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaY;
+    setCamera(zoomAt(camera, size, x, y, Math.exp(-step * (e.ctrlKey ? 0.01 : 0.0018))), { keepFollow: follow });
+    closeCard();
+  },
+  { passive: false },
+);
+mapEl.addEventListener("dblclick", (e) => {
+  const [x, y] = local(e);
+  setCamera(zoomAt(camera, size, x, y, 2));
+});
+mapEl.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  if (embedded) return;
+  const [x, y] = local(e);
+  openMenu(x, y);
+});
+mapEl.addEventListener("keydown", (e) => {
+  const pan = 80 / camera.scale;
+  const moves: Record<string, () => void> = {
+    ArrowLeft: () => setCamera({ ...camera, x: camera.x - pan }),
+    ArrowRight: () => setCamera({ ...camera, x: camera.x + pan }),
+    ArrowUp: () => setCamera({ ...camera, z: camera.z - pan }),
+    ArrowDown: () => setCamera({ ...camera, z: camera.z + pan }),
+    "+": () => setCamera(zoomAt(camera, size, size.w / 2, size.h / 2, 1.5), { keepFollow: follow }),
+    "=": () => setCamera(zoomAt(camera, size, size.w / 2, size.h / 2, 1.5), { keepFollow: follow }),
+    "-": () => setCamera(zoomAt(camera, size, size.w / 2, size.h / 2, 1 / 1.5), { keepFollow: follow }),
+    "0": fit,
+    Escape: () => {
+      select(null);
+      menu.hidden = true;
+    },
+  };
+  const move = moves[e.key];
+  if (move) {
+    e.preventDefault();
+    move();
+  }
+});
+document.addEventListener("pointerdown", (e) => {
+  if (!menu.hidden && !menu.contains(e.target as Node)) menu.hidden = true;
+});
+
+$("zoom-in").onclick = () => setCamera(zoomAt(camera, size, size.w / 2, size.h / 2, 1.6), { keepFollow: follow });
+$("zoom-out").onclick = () => setCamera(zoomAt(camera, size, size.w / 2, size.h / 2, 1 / 1.6), { keepFollow: follow });
+$("zoom-fit").onclick = fit;
+$("layers-toggle").onclick = (e) => (e.currentTarget as HTMLElement).setAttribute("aria-expanded", String(document.body.classList.toggle("layers-open")));
+
+for (const r of document.querySelectorAll<HTMLInputElement>('input[name="layer"]')) {
+  r.onchange = () => {
+    renderer.layer = r.value as Layer;
+    $("age-key").hidden = renderer.layer !== "age";
+    invalidate();
+  };
+  // `?layer=height` and friends, so a link or an embed can choose what it shows
+  if (r.value === params.get("layer")) {
+    r.checked = true;
+    r.onchange(new Event("change"));
+  }
+}
+$<HTMLInputElement>("opt-places").onchange = (e) => {
+  showPlaces = (e.target as HTMLInputElement).checked;
+  invalidate();
+};
+$<HTMLInputElement>("opt-grid").onchange = (e) => {
+  chunkGrid = (e.target as HTMLInputElement).checked;
+  invalidate();
+};
+function setFollow(on: boolean): void {
+  follow = on;
+  $<HTMLInputElement>("opt-follow").checked = on;
+  if (on && subject && world && subject.world === world.id) {
+    if (subject.dimension !== dim) void openDimension(subject.dimension, { x: subject.x, z: subject.z, scale: camera.scale });
+    else setCamera({ ...camera, x: subject.x, z: subject.z }, { keepFollow: true });
+  }
+}
+$<HTMLInputElement>("opt-follow").onchange = (e) => setFollow((e.target as HTMLInputElement).checked);
+$<HTMLInputElement>("opt-follow").checked = follow;
+$("embed").onclick = (e) => copy(`<iframe src="${location.origin}${location.pathname}?embed${formatHash(dim, camera)}" width="800" height="500" style="border:0" loading="lazy" title="World map"></iframe>`, e.currentTarget as HTMLButtonElement);
+
+const tabs: Record<Tab, HTMLElement> = { found: $("tab-found"), pins: $("tab-pins"), explore: $("tab-explore") };
+for (const [name, button] of Object.entries(tabs) as [Tab, HTMLElement][]) {
+  button.onclick = () => {
+    tab = name;
+    for (const [n, b] of Object.entries(tabs)) b.setAttribute("aria-selected", String(n === name));
+    renderPanel();
+    if (name === "explore") void refreshNear();
+  };
+}
+$<HTMLInputElement>("search").oninput = (e) => {
+  query = (e.target as HTMLInputElement).value;
+  renderPanel();
+};
+$<HTMLInputElement>("search").onkeydown = (e) => {
+  if (e.key === "Enter") $("panel").querySelector<HTMLButtonElement>(".places button")?.click();
+};
+$("fold").onclick = (e) => {
+  const folded = $("legend").classList.toggle("folded");
+  const b = e.currentTarget as HTMLButtonElement;
+  b.textContent = folded ? "Show" : "Hide";
+  b.setAttribute("aria-expanded", String(!folded));
+};
+$<HTMLSelectElement>("dimension").onchange = (e) => void openDimension((e.target as HTMLSelectElement).value);
+window.addEventListener("hashchange", () => {
+  const h = parseHash(location.hash);
+  if (!h) return;
+  if (h.dim !== dim && world?.dimensions.some((d) => d.id === h.dim)) void openDimension(h.dim, h.camera);
+  else setCamera(h.camera);
+});
+new ResizeObserver(resize).observe(mapEl);
+
+// ---------------------------------------------------------------- start
+
+async function start(): Promise<void> {
+  document.body.classList.toggle("embed", embedded);
+  if (embedded) {
+    const full = $<HTMLAnchorElement>("open-full");
+    full.hidden = false;
+    full.href = location.pathname + location.hash;
+  }
+  resize();
+  // on a phone the map comes first: the legend starts folded
+  if (size.w <= 720) $("fold").click();
+  requestAnimationFrame(frame);
+  try {
+    info = await api.info();
+  } catch (e) {
+    notice.replaceChildren(el("h2", { textContent: "The map server isn't answering" }), el("p", { textContent: `${e instanceof Error ? e.message : String(e)}. Check that spectators is running, then reload.` }));
+    notice.hidden = false;
+    return;
+  }
+  world = info.worlds.find((w) => w.current) ?? info.worlds[0] ?? null;
+  if (!world || !world.dimensions.length) {
+    world = null;
+    notice.replaceChildren(
+      el("h2", { textContent: "No world yet" }),
+      el("p", { textContent: "This map draws itself from what a player sees. Connect a feeder (the Fabric mod or a mineflayer bot) and play: the chunks they load appear here and stay." }),
+    );
+    notice.hidden = false;
+  }
+  const [b, palette] = await Promise.all([api.blocks().catch(() => null), api.palette().catch(() => null)]);
+  if (b) {
+    blocks = b;
+    stateBlock = new Uint16Array(b.counts.reduce((a, c) => a + c, 0));
+    let at = 0;
+    b.counts.forEach((count, i) => {
+      stateBlock!.fill(i, at, at + count);
+      at += count;
+    });
+  }
+  if (palette) renderer.setPalette(palette);
+  api.events({
+    subject(s) {
+      const first = !subject;
+      subject = s;
+      if (s && world && follow && s.world === world.id) {
+        if (s.dimension !== dim) void openDimension(s.dimension, { x: s.x, z: s.z, scale: camera.scale });
+        else {
+          camera = { ...camera, x: s.x, z: s.z };
+          clearTimeout(hashTimer);
+          hashTimer = window.setTimeout(() => void refreshNear(), 2000);
+        }
+      }
+      if (first && s && !world) location.reload();
+      invalidate();
+    },
+    tiles(e) {
+      if (!world || e.world !== world.id || e.dimension !== dim) return;
+      const empty = tiles.count === 0;
+      tiles.update(e.tiles);
+      showEmpty();
+      if (empty && !location.hash) fit();
+      scheduleStructures();
+    },
+    markers(e) {
+      if (world && e.world === world.id && e.dimension === dim) void loadMarkers();
+    },
+    resync() {
+      if (!world) return;
+      const [w, d] = [world.id, dim];
+      void api.tiles(w, d).then(({ tiles: refs }) => world?.id === w && dim === d && tiles.update(refs), () => {});
+      void loadMarkers();
+      scheduleStructures();
+    },
+  });
+  if (!world) return;
+  biomes = await api.biomes(world.id).catch(() => []);
+  renderer.setBiomes(biomes);
+  const select = $<HTMLSelectElement>("dimension");
+  select.replaceChildren(...world.dimensions.map((d) => el("option", { value: d.id, textContent: label(d.name.replace(/^minecraft:/, "").replace(/^the_/, "")) })));
+  select.hidden = world.dimensions.length < 2;
+  const from = parseHash(location.hash);
+  const startDim = from && world.dimensions.some((d) => d.id === from.dim) ? from.dim : (world.dimensions.find((d) => d.name === "minecraft:overworld") ?? world.dimensions[0]!).id;
+  await openDimension(startDim, from?.dim === startDim ? from.camera : pin ? { x: pin.x, z: pin.z, scale: 2 } : undefined);
+  const explore = params.get("explore");
+  if (explore && info.sets.some((s) => s.name === explore)) {
+    exploreSet = explore;
+    exploreSpacing = info.sets.find((s) => s.name === explore)?.spacing ?? 34;
+    if (!embedded) tabs.explore.click();
+    else void refreshNear();
+  }
+}
+
+let structureTimer = 0;
+function scheduleStructures(): void {
+  if (structureTimer) return;
+  structureTimer = window.setTimeout(() => {
+    structureTimer = 0;
+    void loadStructures();
+    if (exploreSet) void refreshNear();
+  }, 8000);
+}
+
+void start();

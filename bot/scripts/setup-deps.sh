@@ -75,8 +75,5 @@ ln -s ../../deps/minecraft-data node_modules/minecraft-data/minecraft-data
 (cd node_modules/minecraft-data && node bin/generate_data.js)
 node scripts/patch-physics.js
 
-mkdir -p deps/viewer
-cp packaging/viewer/package*.json deps/viewer/
-npm ci --prefix deps/viewer --no-audit --no-fund
 node scripts/check-deps.js
 node scripts/configure.js

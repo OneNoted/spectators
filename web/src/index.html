@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light" />
+    <title>World map</title>
+    <link rel="stylesheet" href="map.css" />
+  </head>
+  <body>
+    <div id="map" tabindex="0" aria-label="World map. Drag to move, scroll to zoom, right-click to add a pin.">
+      <canvas id="terrain"></canvas>
+      <canvas id="overlay"></canvas>
+    </div>
+
+    <section id="legend" class="slip" aria-label="Find places">
+      <header>
+        <h1 id="title">World map</h1>
+        <select id="dimension" aria-label="Dimension"></select>
+        <button id="fold" class="quiet" aria-expanded="true" aria-controls="legend-body" title="Hide or show this panel">Hide</button>
+      </header>
+      <div id="legend-body">
+        <input id="search" type="search" placeholder="Find a place, a pin, or type x z" autocomplete="off" spellcheck="false" aria-label="Find a place, a pin, or coordinates" />
+        <div class="tabs" role="tablist">
+          <button role="tab" id="tab-found" aria-selected="true" aria-controls="panel">Found</button>
+          <button role="tab" id="tab-pins" aria-selected="false" aria-controls="panel">Pins</button>
+          <button role="tab" id="tab-explore" aria-selected="false" aria-controls="panel">Explore</button>
+        </div>
+        <div id="panel" role="tabpanel"></div>
+      </div>
+    </section>
+
+    <section id="layers" class="slip" aria-label="Map layers">
+      <fieldset>
+        <legend>Show</legend>
+        <label><input type="radio" name="layer" value="terrain" checked /> Terrain</label>
+        <label><input type="radio" name="layer" value="height" /> Height</label>
+        <label><input type="radio" name="layer" value="biomes" /> Biomes</label>
+        <label><input type="radio" name="layer" value="age" /> Last seen</label>
+      </fieldset>
+      <fieldset>
+        <legend>Over it</legend>
+        <label><input type="checkbox" id="opt-places" checked /> Places</label>
+        <label><input type="checkbox" id="opt-grid" /> Chunk grid</label>
+        <label><input type="checkbox" id="opt-follow" /> Follow the player</label>
+      </fieldset>
+      <div id="age-key" hidden>
+        <span class="ramp"></span>
+        <span class="ends"><span>today</span><span>a week</span><span>months</span></span>
+      </div>
+      <button id="embed" class="quiet">Copy embed code</button>
+    </section>
+
+    <div id="zoom" class="slip" role="group" aria-label="Zoom">
+      <button id="layers-toggle" title="Choose what the map shows" aria-label="Choose what the map shows" aria-expanded="false" aria-controls="layers">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 2 14 5 8 8 2 5zM2.600 8 8 10.800 13.400 8M2.600 11 8 13.800 13.400 11" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" /></svg>
+      </button>
+      <button id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
+      <button id="zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
+      <button id="zoom-fit" title="Show everything stored" aria-label="Show everything stored">
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" fill="none" stroke="currentColor" stroke-width="1.6" /></svg>
+      </button>
+    </div>
+
+    <footer id="readout" class="slip" aria-live="off">
+      <span id="coords">Move over the map</span>
+      <span id="what"></span>
+      <span id="seen"></span>
+      <span id="bar"><i></i><b></b></span>
+    </footer>
+
+    <div id="notice" class="slip" hidden></div>
+    <div id="card" class="slip" hidden></div>
+    <menu id="context" class="slip" hidden></menu>
+    <a id="open-full" class="slip" target="_blank" rel="noopener" hidden>Open the full map</a>
+
+    <dialog id="pin-dialog" class="slip">
+      <form method="dialog" id="pin-form">
+        <h2 id="pin-title">New pin</h2>
+        <label>Name <input id="pin-label" maxlength="60" required autocomplete="off" /></label>
+        <div class="row">
+          <label>x <input id="pin-x" type="number" step="1" required /></label>
+          <label>y <input id="pin-y" type="number" step="1" /></label>
+          <label>z <input id="pin-z" type="number" step="1" required /></label>
+        </div>
+        <fieldset id="pin-colours"><legend>Banner</legend></fieldset>
+        <label>Note <textarea id="pin-note" rows="2" maxlength="400"></textarea></label>
+        <label id="pin-token-row" hidden>Edit token <input id="pin-token" type="password" autocomplete="off" /></label>
+        <p id="pin-error" role="alert"></p>
+        <div class="actions">
+          <button type="button" id="pin-delete" class="danger" hidden>Delete pin</button>
+          <span></span>
+          <button type="button" id="pin-cancel" class="quiet">Cancel</button>
+          <button type="submit" id="pin-save" class="primary">Save pin</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script type="module" src="map.js"></script>
+  </body>
+</html>
