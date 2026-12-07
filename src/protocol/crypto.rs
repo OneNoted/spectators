@@ -1,6 +1,6 @@
 //! Online-mode login: the server key, the AES/CFB8 stream cipher and Mojang session verification.
 
-use aes::cipher::{BlockEncrypt, KeyInit};
+use aes::cipher::{BlockCipherEncrypt, KeyInit};
 use aes::Aes128;
 use anyhow::{bail, Context, Result};
 use rsa::pkcs8::EncodePublicKey;
@@ -99,14 +99,23 @@ pub async fn has_joined(session_server: &str, name: &str, hash: &str, permit: to
     let (name, hash) = (name.to_string(), hash.to_string());
     let (status, v) = tokio::task::spawn_blocking(move || -> Result<(u16, serde_json::Value)> {
         let _permit = permit; // The blocking request can outlive the login timeout.
-        let resp = ureq::get(&url)
+                              // ureq is built without a TLS provider of its own; rustls uses the one installed here.
+                              // rustls marks ring deprecated for lacking post-quantum key exchange, which this one
+                              // request to the session server can do without.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let mut resp = ureq::get(&url)
             .query("username", &name)
             .query("serverId", &hash)
-            .timeout(std::time::Duration::from_secs(8))
+            .config()
+            .timeout_global(Some(std::time::Duration::from_secs(8)))
+            // "no such login" is a 204 or a 4xx; all of them are reported the same way below
+            .http_status_as_error(false)
+            .build()
             .call()
             .map_err(Box::new)?;
-        let status = resp.status();
-        Ok((status, if status == 200 { resp.into_json()? } else { serde_json::Value::Null }))
+        let status = resp.status().as_u16();
+        Ok((status, if status == 200 { resp.body_mut().read_json()? } else { serde_json::Value::Null }))
     })
     .await??;
     if status != 200 {
@@ -145,6 +154,14 @@ mod tests {
         // Bad padding is answered with a made-up message, not an error, so nothing leaks through
         // timing. The login catches it at the challenge and at the secret's length.
         assert_ne!(key.decrypt(&[1u8; 128]).unwrap_or_default(), secret);
+    }
+
+    #[tokio::test]
+    #[ignore = "talks to Mojang's session server"]
+    async fn the_session_server_answers_over_tls() {
+        let permit = std::sync::Arc::new(tokio::sync::Semaphore::new(1)).try_acquire_owned().unwrap();
+        let e = has_joined("https://sessionserver.mojang.com", "nobody", "0", permit).await.unwrap_err();
+        assert!(e.to_string().contains("didn't recognise this login"), "{e:#}");
     }
 
     #[test]
