@@ -133,6 +133,8 @@ mise run ctl -- pending
 mise run ctl -- approve <player>      # also: deny, revoke, kick, approved
 ```
 
+`status` lists everyone who is connected and where they are: watching a feed, in the lobby, or waiting for approval. It also counts connections that are still logging in. Restarting drops all of them, so restart when it says `0 connected`.
+
 Approvals are saved in `data/approved.json`. The server list hides watcher names by default, and `public_subject_name` can replace the subject's name there. Every setting is optional and documented in [`spectators.example.toml`](spectators.example.toml).
 
 To keep it running, start it from something that restarts it, such as a systemd unit with `Restart=on-failure`. If a part that must keep going fails (a feed's task, the lobby, anything that panics), spectators doesn't carry on half-working with a frozen picture: it logs what failed, saves the terrain and exits with an error.

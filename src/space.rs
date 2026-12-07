@@ -77,6 +77,9 @@ pub enum Input {
 }
 
 impl PlayerSpace {
+    pub fn has(&self, sid: u64) -> bool {
+        self.state.lock().unwrap().list.contains_key(&sid)
+    }
     pub fn emit(&self, from: u64, packet: Pkt) {
         let _ = self.events.send(PlayerEvent { from, packet });
     }

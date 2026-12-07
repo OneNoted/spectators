@@ -102,7 +102,6 @@ fn open_archive(cfg: &config::Config) -> Option<Arc<spectators_archive::Archive>
 }
 
 async fn run(cfg: config::Config) -> Result<()> {
-    let admission = Arc::new(tokio::sync::Semaphore::new(32));
     let listener = tokio::net::TcpListener::bind(&cfg.listen).await?;
     let archive = cfg.archive.enabled.then(|| open_archive(&cfg)).flatten();
     let (map, index) = if let Some(a) = archive.as_ref().filter(|_| cfg.map.enabled) {
@@ -167,10 +166,10 @@ async fn run(cfg: config::Config) -> Result<()> {
         tokio::select! {
             accepted = listener.accept() => {
                 let Ok((stream, _)) = accepted else { continue };
-                let Ok(permit)=admission.clone().try_acquire_owned() else {continue};
+                let Ok(permit) = hub.admission.clone().try_acquire_owned() else { continue };
                 let (hub, sid) = (hub.clone(), NEXT_SESSION.fetch_add(1, Ordering::Relaxed));
                 tokio::spawn(async move {
-                    if let Err(e) = session::handle(hub, stream, sid,permit).await {
+                    if let Err(e) = session::handle(hub, stream, sid, permit).await {
                         tracing::debug!("session {sid}: {e:#}");
                     }
                 });

@@ -80,8 +80,12 @@ fn run(hub: &Hub, line: &str) -> String {
                 .map(|f| format!("{} is {}", f.label(), if f.world_ready() { "live" } else { "offline" }))
                 .collect::<Vec<_>>()
                 .join(", ");
-            let watching = hub.watching();
-            let who = if watching.is_empty() { String::new() } else { format!(": {}", watching.join(", ")) };
+            let connected = hub.connected();
+            let who = if connected.is_empty() { String::new() } else { format!(": {}", connected.join(", ")) };
+            let connecting = match hub.connecting() {
+                0 => String::new(),
+                n => format!(", {n} connecting"),
+            };
             let stored = hub.archive().map_or(String::new(), |a| {
                 let s = a.stats();
                 let lost = match s.dropped {
@@ -91,8 +95,8 @@ fn run(hub: &Hub, line: &str) -> String {
                 format!(", {} written to the archive this run{lost}", s.puts)
             });
             format!(
-                "{feeds}; {} watching{who}; {} chunks loaded{stored}",
-                watching.len(),
+                "{feeds}; {} connected{who}{connecting}; {} chunks loaded{stored}",
+                connected.len(),
                 hub.feeds.iter().map(|f| f.live_chunks()).sum::<usize>()
             )
         }

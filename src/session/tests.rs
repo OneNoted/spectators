@@ -177,6 +177,7 @@ async fn viewers_pick_a_feed_in_the_lobby_and_return_there_when_it_drops() -> Re
     let (_, picker) = c.until(P::SYSTEM_CHAT).await?;
     assert!(mentions(&picker, "/watch bot-a") && mentions(&picker, "/watch bot-b"), "the lobby offers every live feed");
     assert!(stage.hub.feeds.iter().all(|f| f.watchers.state().is_empty()));
+    assert_eq!(stage.hub.connected(), ["viewer (in the lobby)"], "someone who is only in the lobby is connected too");
 
     c.command("watch bot-b").await?;
     c.until(P::START_CONFIGURATION).await?;
@@ -189,6 +190,7 @@ async fn viewers_pick_a_feed_in_the_lobby_and_return_there_when_it_drops() -> Re
     c.command("menu").await?; // answered once the viewer has fully entered
     c.until(P::SYSTEM_CHAT).await?;
     assert!(stage.hub.feeds[0].watchers.state().is_empty() && !stage.hub.feeds[1].watchers.state().is_empty());
+    assert_eq!(stage.hub.connected(), ["viewer (watching bot-b)"]);
 
     stage.hub.feeds[1].on_feed_lost("the tap closed");
     c.until(P::START_CONFIGURATION).await?;
