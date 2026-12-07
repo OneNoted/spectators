@@ -520,8 +520,9 @@ impl Terrain {
         c.add(p, seen);
         true
     }
-    pub fn is_live(&mut self, dim: &str, x: i32, z: i32) -> bool {
-        self.dim(dim).live.contains(&(x, z))
+    /// Whether the subject has this chunk loaded. Asking never opens a dimension it hasn't been to.
+    pub fn has_live(&self, dim: &str, x: i32, z: i32) -> bool {
+        self.dims.get(dim).is_some_and(|d| d.live.contains(&(x, z)))
     }
     pub fn get(&mut self, dim: &str, x: i32, z: i32) -> Option<(Bytes, Vec<Pkt>)> {
         let d = self.dim(dim);
@@ -806,7 +807,7 @@ mod tests {
         assert_eq!(t.live(), 1);
         t.forget(DIM, -3, 7);
         assert_eq!(t.live(), 0);
-        assert!(!t.is_live(DIM, -3, 7));
+        assert!(!t.has_live(DIM, -3, 7));
 
         let store = t.store(DIM).unwrap();
         let (near, more) = stored_near(&store, (0, 0), 8, &HashSet::new(), 10);
@@ -863,7 +864,7 @@ mod tests {
         t.begin_replay();
         t.set_time(u64::from(start) * 1000);
         t.insert(DIM, 5, 5, &chunk(5, 5));
-        assert!(t.is_live(DIM, 5, 5), "spectators still get the replayed chunk");
+        assert!(t.has_live(DIM, 5, 5), "spectators still get the replayed chunk");
         assert_eq!(decode_patches(&stored(&mut t).patches).len(), 1, "the archived update survives the old base");
         t.checkpoint();
         t.still_seen();

@@ -4,6 +4,7 @@
 mod commands;
 mod lobby;
 mod play;
+mod shared;
 #[cfg(test)]
 mod tests;
 

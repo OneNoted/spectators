@@ -1,6 +1,7 @@
 //! A spectator after login: configuration, then either the subject's world or the lobby, moving
 //! between them by reconfiguring the client. Nothing a spectator sends goes anywhere else.
 
+use super::shared::{self, Companion, Heard};
 use super::{can_watch, Identity};
 use crate::access::Standing;
 use crate::containers::Container;
@@ -12,7 +13,7 @@ use crate::protocol::ids::{config as C, play as P, serverbound::config as SC, se
 use crate::protocol::packets as pk;
 use crate::protocol::{Packet, Pkt, Text};
 use crate::space::{Input, PlayerEvent, PlayerSpace};
-use crate::world::{health_bar, Pose, Registries, Subject, World};
+use crate::world::{health_bar, Pose, Registries, Subject};
 use anyhow::Result;
 use bytes::Bytes;
 use std::collections::{HashMap, HashSet};
@@ -59,21 +60,27 @@ pub(super) enum Camera {
 /// A spectator's view of the subject's world.
 pub(super) struct View {
     pub subject: Subject,
-    events: broadcast::Receiver<WorldEvent>,
+    pub(super) events: broadcast::Receiver<WorldEvent>,
     skip_bundle: bool,
     bundle_open: bool,
     pub camera: Camera,
-    loaded: HashSet<(i32, i32)>,
+    pub(super) loaded: HashSet<(i32, i32)>,
     center: Option<(i32, i32)>,
     /// Cached updates for loaded chunks, held back until their neighbours are in: the client
     /// relights a changed block itself, but only into chunks it already has.
-    held: HashMap<(i32, i32), Vec<Pkt>>,
+    pub(super) held: HashMap<(i32, i32), Vec<Pkt>>,
     last_frame: Option<Instant>,
-    /// Loaded chunks that came from the archive, not from what the subject has loaded now, and
-    /// when the subject last saw them.
-    stored: HashMap<(i32, i32), u32>,
+    /// Loaded chunks that came from the archive, not from what a subject has loaded now, and
+    /// when one last saw them.
+    pub(super) stored: HashMap<(i32, i32), u32>,
     /// The archive may still have chunks around the viewer that haven't been sent.
     stored_pending: bool,
+    /// The entities the watched subject's feed has put on this client.
+    pub(super) entities: HashSet<i32>,
+    /// The other subjects in this world and dimension (see `shared`).
+    pub(super) companions: Vec<Companion>,
+    /// The feeds whose subject this viewer has been told is here.
+    pub(super) met: HashSet<usize>,
 }
 
 pub(crate) struct Session {
@@ -94,7 +101,11 @@ pub(crate) struct Session {
     pub(super) warp_at: Option<Instant>,
     registries: Registries,
     pub(super) inventory_open: bool,
+    /// The feed whose subject's inventory is open.
+    pub(super) inventory_of: usize,
     inventory_state: i32,
+    /// Ride the next subject's camera on arrival (a hop keeps the view you had).
+    pub(super) arrive_following: bool,
     /// The container whose last seen contents are on the viewer's screen.
     looking_in: Option<Container>,
     pub(super) sidebar: bool,
@@ -116,12 +127,6 @@ pub(crate) struct Session {
     pub(super) came_from: Option<usize>,
 }
 
-async fn next_world_event(view: &mut Option<View>) -> Result<WorldEvent, broadcast::error::RecvError> {
-    match view {
-        Some(v) => v.events.recv().await,
-        None => std::future::pending().await,
-    }
-}
 async fn sleep_until(t: Option<Instant>) {
     match t {
         Some(t) => tokio::time::sleep_until(t.into()).await,
@@ -155,7 +160,9 @@ impl Session {
             warp_at: None,
             registries: Registries::default(),
             inventory_open: false,
+            inventory_of: 0,
             inventory_state: 0,
+            arrive_following: false,
             looking_in: None,
             sidebar: true,
             crouching: false,
@@ -238,7 +245,10 @@ impl Session {
                         return Ok(());
                     }
                 }
-                e = next_world_event(&mut self.view) => self.on_world_event(e).await?,
+                e = shared::next_world_event(&mut self.view) => match e {
+                    Heard::Feed(e) => self.on_world_event(e).await?,
+                    Heard::Companion(i, e) => self.on_companion_event(i, e).await?,
+                },
                 n = notices.recv() => match n {
                     Ok(n) => if !self.on_notice(n).await? { return Ok(()) },
                     Err(broadcast::error::RecvError::Lagged(_)) => {}
@@ -262,6 +272,9 @@ impl Session {
                         self.send(&pk::keep_alive(ticks as i64)).await?;
                     }
                     if self.place == Place::World {
+                        if ticks.is_multiple_of(4) {
+                            self.refresh_companions().await?;
+                        }
                         self.stream_terrain().await?;
                         self.show_follower();
                     }
@@ -350,6 +363,8 @@ impl Session {
         let started = Instant::now();
         let n = join.snapshot.len();
         self.send_all(&join.snapshot).await?;
+        let entities =
+            join.snapshot.iter().filter(|p| p.id() == P::ADD_ENTITY).filter_map(|p| Reader::new(p.body()).varint().ok()).collect();
         let pose = self.feed.world.state().pose.unwrap_or_default();
         self.pose = pose.behind();
         self.view = Some(View {
@@ -364,6 +379,9 @@ impl Session {
             last_frame: None,
             stored: HashMap::new(),
             stored_pending: true,
+            entities,
+            companions: Vec::new(),
+            met: HashSet::new(),
         });
         self.place = Place::World;
         let welcome = self.world_welcome();
@@ -375,7 +393,11 @@ impl Session {
         let (others, events) = self.feed.watchers.enter(self.sid, &self.who, self.pose);
         self.space_events = events;
         self.send_all(&others).await?;
+        self.refresh_companions().await?;
         self.stream_terrain().await?;
+        if std::mem::take(&mut self.arrive_following) {
+            self.set_camera(Camera::Subject).await?;
+        }
         tracing::info!("{} is watching ({n} packets in {} ms)", self.who.name, started.elapsed().as_millis());
         Ok(true)
     }
@@ -424,6 +446,7 @@ impl Session {
 
     async fn enter_lobby(&mut self) -> Result<()> {
         self.lingering |= self.hub.feeds.len() > 1;
+        self.arrive_following = false;
         let commands = self.command_tree(Place::Lobby);
         let back = self.hub.feeds.len() == 1 && self.lingering && self.feed.world_ready();
         // Whoever comes back from a feed steps out of its gate.
@@ -482,18 +505,19 @@ impl Session {
         };
         let (progress, color) = health_bar(status.health);
         let title = Text::empty().then(Text::head(uuid)).then(Text::new(format!(" {name}")).color("white"));
+        let hop = if self.hub.feeds.len() > 1 { "/hop   " } else { "" };
         vec![
             pk::boss_add(BOSS_BAR, &title, progress, color),
             self.command_tree(Place::World),
             pk::tab_list(
                 &Text::empty().then(Text::new("\n")).then(Text::head(uuid)).then(Text::new(format!(" {name}\n")).color("white")),
-                &Text::new("\n/follow   /free   /here   /inv   /status   /lobby\n").color("dark_gray"),
+                &Text::new(format!("\n/follow   /free   /here   /inv   {hop}/status   /lobby\n")).color("dark_gray"),
             ),
             pk::titles_animation(6, 30, 14),
             pk::title(&Text::new(name.clone()).color("white")),
             pk::subtitle(&Text::new("spectating").color("gray")),
             self.pose.sound(sound::AMETHYST_CHIME, 0.8, 1.2),
-            pk::system_chat(&super::commands::menu(&name, uuid, self.standing, Place::World)),
+            pk::system_chat(&super::commands::menu(&name, uuid, self.standing, Place::World, self.next_feed().map(|f| f.label()))),
         ]
     }
 
@@ -511,6 +535,8 @@ impl Session {
     async fn stream_terrain(&mut self) -> Result<()> {
         let radius = self.hub.settings.view_distance;
         let center = self.viewer_chunk();
+        let place = self.feed.world.state().whereabouts();
+        let feeds = shared::terrain_feeds(&self.feed, self.view.as_ref());
         let Some(view) = self.view.as_mut() else { return Ok(()) };
         let mut out: Vec<Pkt> = Vec::new();
         if view.center != Some(center) {
@@ -528,30 +554,34 @@ impl Session {
                 near
             });
         }
-        let (frames, ready, store) = {
-            let mut world = self.feed.world.state();
-            let World { terrain, dimension, .. } = &mut *world;
-            let frames = terrain.live_near(dimension, center, radius, &mut view.loaded, CHUNKS_PER_TICK);
-            let settled = frames.is_empty() && view.last_frame.is_none_or(|t| t.elapsed() >= SETTLE);
-            let ready: Vec<_> = if settled && !view.stored_pending {
-                let neighbours = |(x, z): (i32, i32)| (-1..=1).flat_map(move |dx| (-1..=1).map(move |dz| (x + dx, z + dz)));
-                // the archive has nothing more to send here, so a neighbour that isn't live will never arrive
-                view.held
-                    .keys()
-                    .copied()
-                    .filter(|&c| neighbours(c).all(|(x, z)| view.loaded.contains(&(x, z)) || !terrain.is_live(dimension, x, z)))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let store = (view.stored_pending && frames.len() < CHUNKS_PER_TICK).then(|| terrain.store(dimension));
-            if let Some(None) = store {
-                view.stored_pending = false;
-            }
-            (frames, ready, store.flatten().map(|s| (s, dimension.clone())))
-        };
         for p in &out {
             self.out.send(p).await?;
+        }
+        // Every subject in this world and dimension has terrain loaded: the watched one's first.
+        let Some((world, dimension)) = place else { return Ok(()) };
+        let neighbours = |(x, z): (i32, i32)| (-1..=1).flat_map(move |dx| (-1..=1).map(move |dz| (x + dx, z + dz)));
+        let (mut frames, mut store) = (Vec::new(), None);
+        for feed in &feeds {
+            let mut w = feed.world.state();
+            if w.is_in(&world, &dimension) {
+                frames.extend(w.terrain.live_near(&dimension, center, radius, &mut view.loaded, CHUNKS_PER_TICK - frames.len()));
+                store = store.or_else(|| w.terrain.store(&dimension));
+            }
+        }
+        let settled = frames.is_empty() && view.last_frame.is_none_or(|t| t.elapsed() >= SETTLE);
+        let mut ready: Vec<_> = if settled && !view.stored_pending { view.held.keys().copied().collect() } else { Vec::new() };
+        if !ready.is_empty() {
+            // the archive has nothing more to send here, so a neighbour that isn't live will never arrive
+            for feed in &feeds {
+                let w = feed.world.state();
+                if w.is_in(&world, &dimension) {
+                    ready.retain(|&c| neighbours(c).all(|(x, z)| view.loaded.contains(&(x, z)) || !w.terrain.has_live(&dimension, x, z)));
+                }
+            }
+        }
+        let store = store.filter(|_| view.stored_pending && frames.len() < CHUNKS_PER_TICK);
+        if store.is_none() && frames.len() < CHUNKS_PER_TICK {
+            view.stored_pending = false;
         }
         if !frames.is_empty() {
             view.last_frame = Some(Instant::now());
@@ -564,22 +594,18 @@ impl Session {
                 view.held.insert(pos, patches);
             }
         }
-        if let Some((store, dimension)) = store {
+        if let Some(store) = store {
             // Disk reads happen here, off the runtime and outside the world lock: the feed never waits for them.
             let skip = view.loaded.clone();
-            let (stored, more) =
+            let (mut stored, more) =
                 tokio::task::spawn_blocking(move || crate::terrain::stored_near(&store, center, radius, &skip, budget)).await?;
             view.stored_pending = more;
-            // Live wins: skip whatever the subject loaded in the meantime (those arrive as live chunks).
-            let stored: Vec<_> = {
-                let mut world = self.feed.world.state();
-                let World { terrain, dimension: now, .. } = &mut *world;
-                if *now == dimension {
-                    stored.into_iter().filter(|c| !terrain.is_live(now, c.pos.0, c.pos.1)).collect()
-                } else {
-                    Vec::new()
-                }
-            };
+            // Live wins: skip whatever a subject loaded in the meantime (those arrive as live chunks).
+            if self.feed.world.state().is_in(&world, &dimension) {
+                stored.retain(|c| !shared::live_in_any(&feeds, &world, &dimension, c.pos.0, c.pos.1));
+            } else {
+                stored.clear(); // the watched subject went elsewhere while the disk was read
+            }
             if !stored.is_empty() {
                 view.last_frame = Some(Instant::now());
             }
@@ -602,7 +628,7 @@ impl Session {
         Ok(())
     }
 
-    async fn reload_chunk(&mut self, x: i32, z: i32) -> Result<()> {
+    pub(super) async fn reload_chunk(&mut self, x: i32, z: i32) -> Result<()> {
         let radius = self.hub.settings.view_distance;
         let Some(view) = self.view.as_mut() else { return Ok(()) };
         let Some(c) = view.center else { return Ok(()) };
@@ -615,11 +641,8 @@ impl Session {
             }
             return Ok(());
         }
-        let chunk = {
-            let mut w = self.feed.world.state();
-            let World { terrain, dimension, .. } = &mut *w;
-            terrain.get(dimension, x, z)
-        };
+        let chunk = self.live_chunk(x, z);
+        let Some(view) = self.view.as_mut() else { return Ok(()) };
         match chunk {
             Some((frame, patches)) => {
                 view.loaded.insert((x, z));
@@ -628,7 +651,7 @@ impl Session {
                 self.out.send_framed(&frame).await?;
                 self.send_all(&patches).await?;
             }
-            // The subject unloaded it again before we got here: the newest copy is in the archive.
+            // Unloaded again before we got here: the newest copy is in the archive.
             None => {
                 view.loaded.remove(&(x, z));
                 view.held.remove(&(x, z));
@@ -643,7 +666,7 @@ impl Session {
 
     async fn on_world_event(&mut self, e: Result<WorldEvent, broadcast::error::RecvError>) -> Result<()> {
         match e {
-            Ok(WorldEvent::Packet(p)) => {
+            Ok(WorldEvent::Packet(p) | WorldEvent::Subject(p)) => {
                 let Some(view) = self.view.as_mut() else { return Ok(()) };
                 if view.skip_bundle {
                     view.skip_bundle = p.id() != P::BUNDLE_DELIMITER;
@@ -653,7 +676,15 @@ impl Session {
                     view.bundle_open = !view.bundle_open;
                 }
                 let lost_camera = matches!(view.camera, Camera::Entity(e) if p.id() == P::REMOVE_ENTITIES && removes(&p, e));
+                if p.id() == P::ADD_ENTITY {
+                    if let Ok(entity) = Reader::new(p.body()).varint() {
+                        self.entity_arrived(entity).await?;
+                    }
+                }
                 self.send(&p).await?;
+                if p.id() == P::REMOVE_ENTITIES {
+                    self.entities_left(&removed(&p)).await?;
+                }
                 if lost_camera {
                     self.view.as_mut().expect("checked above").camera = Camera::Me;
                     self.send(&pk::set_camera(self.who.entity_id)).await?;
@@ -661,22 +692,15 @@ impl Session {
                 }
             }
             Ok(WorldEvent::Chunk(x, z)) => self.reload_chunk(x, z).await?,
-            Ok(WorldEvent::Patch(x, z, p)) => {
-                let Some(view) = self.view.as_mut() else { return Ok(()) };
-                if let Some(held) = view.held.get_mut(&(x, z)) {
-                    held.push(p); // keep the order
-                } else if view.loaded.contains(&(x, z)) {
-                    self.send(&p).await?;
-                }
-            }
-            Ok(WorldEvent::Forgot(x, z)) => {
-                if let Some(view) = self.view.as_mut().filter(|v| v.loaded.contains(&(x, z))) {
-                    view.stored.insert((x, z), crate::terrain::now());
-                }
-            }
+            Ok(WorldEvent::Patch(x, z, p)) => self.chunk_patched(x, z, p).await?,
+            Ok(WorldEvent::Forgot(x, z)) => self.chunk_forgotten(x, z, true).await?,
             Ok(WorldEvent::Respawned { dimension_changed }) => {
+                self.drop_companions(dimension_changed).await?;
                 // the client starts a new level on every respawn: its terrain is gone either way
                 if let Some(v) = self.view.as_mut() {
+                    if dimension_changed {
+                        v.entities.clear();
+                    }
                     v.loaded.clear();
                     v.held.clear();
                     v.stored.clear();
@@ -698,7 +722,7 @@ impl Session {
                 }
             }
             Ok(WorldEvent::Inventory) => {
-                if self.inventory_open {
+                if self.inventory_open && self.inventory_of == self.feed.id {
                     self.send_inventory().await?;
                 }
             }
@@ -713,6 +737,17 @@ impl Session {
                 self.warp().await?;
             }
             Err(broadcast::error::RecvError::Closed) => self.view = None,
+        }
+        Ok(())
+    }
+
+    /// An update for a chunk, from a feed whose subject has it loaded.
+    pub(super) async fn chunk_patched(&mut self, x: i32, z: i32, p: Pkt) -> Result<()> {
+        let Some(view) = self.view.as_mut() else { return Ok(()) };
+        if let Some(held) = view.held.get_mut(&(x, z)) {
+            held.push(p); // keep the order
+        } else if view.loaded.contains(&(x, z)) {
+            self.send(&p).await?;
         }
         Ok(())
     }
@@ -748,6 +783,8 @@ impl Session {
                 self.say(Text::new(format!("{name} went offline. Returning to the lobby.")).color("gray")).await?;
                 self.warp().await?;
             }
+            // another subject came or went: it may share this world
+            Notice::WorldReady(_) | Notice::WorldGone(_) if self.place == Place::World => self.refresh_companions().await?,
             Notice::AccessRequest { name } if self.standing == Standing::Admin => {
                 let prompt = super::commands::access_prompt(&name);
                 self.say(prompt).await?;
@@ -956,6 +993,10 @@ impl Session {
         self.hint_now(Text::new("free camera").color("gray")).await
     }
     async fn watch_entity(&mut self, target: i32) -> Result<()> {
+        // another subject: go and watch it, through its eyes
+        if let Some(feed) = self.companion_with_entity(target).map(|c| c.feed.clone()) {
+            return self.switch_to(feed, true).await;
+        }
         let Some(v) = self.view.as_ref() else { return Ok(()) };
         let camera = if target == v.subject.entity_id { Camera::Subject } else { Camera::Entity(target) };
         self.set_camera(camera).await
@@ -964,6 +1005,9 @@ impl Session {
         let Some(v) = self.view.as_ref() else { return Ok(()) };
         if v.subject.uuid == uuid {
             return self.go_to_subject().await;
+        }
+        if let Some(pose) = self.companion_with_uuid(uuid).and_then(Self::companion_pose) {
+            return self.go_to(pose.behind()).await;
         }
         let found = self.feed.positions().await.and_then(|s| s.by_uuid.get(&uuid).and_then(|id| s.entities.get(id)).map(|(p, _)| *p));
         match found {
@@ -1027,17 +1071,20 @@ impl Session {
 
     // ------------------------------------------------------------ inventory
 
-    pub(super) async fn open_inventory(&mut self) -> Result<()> {
-        let Some(v) = self.view.as_ref() else { return Ok(()) };
-        let title = Text::empty().then(Text::head(v.subject.uuid)).then(Text::new(format!(" {}", v.subject.username)).color("dark_gray"));
+    /// Open a subject's inventory: the watched one's, or any other live feed's.
+    pub(super) async fn open_inventory(&mut self, feed: &Feed) -> Result<()> {
+        let Some(subject) = feed.world.state().subject.clone() else { return Ok(()) };
+        let title = Text::empty().then(Text::head(subject.uuid)).then(Text::new(format!(" {}", subject.username)).color("dark_gray"));
         self.send(&pk::open_screen(1, crate::protocol::ids::MENU_GENERIC_9X5, &title)).await?;
         self.inventory_open = true;
+        self.inventory_of = feed.id;
         self.looking_in = None;
         self.send_inventory().await
     }
-    /// The subject's inventory as a read-only chest: armor + off hand on top, then main, then hotbar.
-    async fn send_inventory(&mut self) -> Result<()> {
-        let inv = self.feed.world.state().inventory.clone().unwrap_or_default();
+    /// A subject's inventory as a read-only chest: armor + off hand on top, then main, then hotbar.
+    pub(super) async fn send_inventory(&mut self) -> Result<()> {
+        let Some(feed) = self.hub.feeds.get(self.inventory_of) else { return Ok(()) };
+        let inv = feed.world.state().inventory.clone().unwrap_or_default();
         let empty = Bytes::from_static(&[0]);
         let slot = |i: usize| inv.get(i).cloned().unwrap_or_else(|| empty.clone());
         let mut view = vec![empty.clone(); 45];
@@ -1089,7 +1136,11 @@ fn ago(seconds: u64) -> String {
 }
 
 fn removes(p: &Pkt, target: i32) -> bool {
+    removed(p).contains(&target)
+}
+/// The entities a `remove_entities` packet removes.
+fn removed(p: &Pkt) -> Vec<i32> {
     let mut r = Reader::new(p.body());
     let n = r.varint().unwrap_or(0);
-    (0..n.max(0)).any(|_| r.varint() == Ok(target))
+    (0..n.max(0)).map_while(|_| r.varint().ok()).collect()
 }

@@ -44,6 +44,8 @@ addr = "127.0.0.1:25567"
 # addr = "127.0.0.1:25569"
 # world = "survival"
 # Omit world to inherit [archive] world_id, including the unnamed seed-only archive.
+# Feeds with the same world, in the same dimension, share it: each one's spectators see the other
+# subject and the terrain it has loaded. Feeds on different servers need different world names.
 
 [access]
 # Names or UUIDs. Admins always get in and approve everyone else.
