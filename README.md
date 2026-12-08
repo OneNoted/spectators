@@ -185,6 +185,10 @@ Every field is optional:
     { "label": "last hour", "value": "3,120", "icon": "pace" },
     { "label": "still above the plan", "value": "54,750", "icon": "scan", "parts": [{ "label": "soil", "value": 12400 }, { "label": "stone", "value": 42350 }] }
   ],
+  "breakdown": {
+    "label": "By zone",
+    "rows": [{ "label": "west slope", "done": 0.82, "parts": [{ "label": "stone", "value": 5100 }], "note": "held: a cave mouth the plan keeps" }]
+  },
   "history": { "label": "Blocks a minute, last hour", "values": [40, 52, 0, 61] },
   "subjects": [
     {
@@ -209,6 +213,7 @@ Every field is optional:
 - `updated` is in unix seconds. Numbers older than five minutes are marked as no longer updating.
 - `progress` draws the bar; `done` over `total` is the share.
 - A number is a tile: the amount, a few words under it, and a sign beside it if it names one (`dig`, `place`, `walk`, `eat`, `fight`, `store`, `craft`, `wait`, `left`, `pace`, `scan`, `hand`). `parts` says what it is made of, as small labelled amounts under it. Keep labels to a few words; the `summary` is tucked under *How this is counted* for whoever wants the long version.
+- A `breakdown` is the work by part, shut until someone opens it: each row has a name, how far it is (`done`, 0 to 1), what is left in it as `parts`, and a `note` for why it waits.
 - A `history` is drawn as a small line, oldest value first.
 - A subject's `name` is the feed's name: pressing its line shows it on the map.
 - An area's `box` is `[x0, z0, x1, z1]` in blocks, both corners included, and `done` is a share from 0 to 1. What is left is shaded, the more the darker. `world` and `dimension` say where it is; without them it is drawn in every one.

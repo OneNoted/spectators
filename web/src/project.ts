@@ -35,6 +35,20 @@ export interface Area {
   done?: number;
   label?: string;
 }
+/** The work by part, for whoever asks why one of them stands still: shut until it is opened. */
+export interface Breakdown {
+  /** What the parts are: "By zone". */
+  label?: string;
+  rows: {
+    label: string;
+    /** How much of this part is done, 0 to 1. */
+    done?: number;
+    /** What is left in it, as small labelled amounts. */
+    parts?: { label: string; value: string | number }[];
+    /** A line under it: why it waits, what holds it. */
+    note?: string;
+  }[];
+}
 export interface Status {
   title?: string;
   summary?: string;
@@ -42,6 +56,7 @@ export interface Status {
   updated?: number;
   progress?: { done: number; total: number; unit?: string };
   numbers?: Figure[];
+  breakdown?: Breakdown;
   history?: History;
   subjects?: StatusSubject[];
   areas?: Area[];
@@ -120,6 +135,28 @@ function spark(history: History | undefined): HTMLElement | null {
   if (history?.label) box.append(el("figcaption", { className: "small muted", textContent: history.label }));
   return box;
 }
+function breakdown(b: Breakdown | undefined): HTMLElement | null {
+  const rows = (b?.rows ?? []).filter((r) => r?.label);
+  if (!rows.length) return null;
+  const say = (v: string | number): string => (typeof v === "number" ? whole(v) : String(v));
+  return el("details", { className: "breakdown" }, [
+    el("summary", { className: "small" }, [`${b!.label ?? "By part"} `, el("span", { className: "muted numeric", textContent: String(rows.length) })]),
+    el(
+      "ul",
+      {},
+      rows.map((r) => {
+        const s = typeof r.done === "number" && Number.isFinite(r.done) ? Math.min(1, Math.max(0, r.done)) : null;
+        const bar = el("span", { className: "bar" });
+        if (s !== null) bar.style.setProperty("--share", `${(s * 100).toFixed(2)}%`);
+        const row = el("li", {}, [el("div", { className: "zone" }, [el("span", { textContent: r.label }), ...(s !== null ? [el("span", { className: "numeric muted small", textContent: percent(s) })] : [])]), ...(s !== null ? [bar] : [])]);
+        const parts = (r.parts ?? []).filter((p) => p?.label !== undefined);
+        if (parts.length) row.append(el("div", { className: "parts" }, parts.map((p) => el("span", { className: "tag" }, [`${p.label} `, el("b", { className: "numeric", textContent: say(p.value) })]))));
+        if (r.note) row.append(el("p", { className: "small muted", textContent: r.note }));
+        return row;
+      }),
+    ),
+  ]);
+}
 function figures(list: Figure[] | undefined): HTMLElement | null {
   const shown = (list ?? []).filter((f) => f && f.label !== undefined && f.value !== undefined);
   if (!shown.length) return null;
@@ -156,7 +193,7 @@ export function projectPanel(status: Status | null, now: number, go: (name: stri
   if (status.title) out.push(el("h2", { textContent: status.title }));
   const s = share(status.progress);
   if (s !== null) out.push(meter(status.progress!, s));
-  for (const part of [figures(status.numbers), spark(status.history)]) if (part) out.push(part);
+  for (const part of [figures(status.numbers), breakdown(status.breakdown), spark(status.history)]) if (part) out.push(part);
   for (const subject of status.subjects ?? []) {
     if (!subject?.name) continue;
     // what it is doing this second, when the site says so; else what the report said
