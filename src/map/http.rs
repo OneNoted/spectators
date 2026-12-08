@@ -447,6 +447,20 @@ async fn events(State(a): State<App>) -> impl IntoResponse {
     })
     .keep_alive(KeepAlive::new().interval(Duration::from_secs(20)))
 }
+/// The most a status file may hold: it is sent to every viewer each time it changes.
+const STATUS_LIMIT: u64 = 1 << 20;
+/// What the site's status file (`[map] status`) says, and when it was written. `None` while
+/// there is no file, or while it isn't a JSON object of a sensible size: a writer may be halfway.
+async fn read_status(path: &std::path::Path) -> Option<(std::time::SystemTime, Value)> {
+    let meta = tokio::fs::metadata(path).await.ok().filter(|m| m.is_file() && m.len() <= STATUS_LIMIT)?;
+    let value: Value = serde_json::from_slice(&tokio::fs::read(path).await.ok()?).ok()?;
+    value.is_object().then_some((meta.modified().ok()?, value))
+}
+async fn status(State(a): State<App>) -> Reply<Json<Value>> {
+    let path = a.map.cfg.status.as_ref().ok_or_else(missing)?;
+    Ok(Json(read_status(path).await.ok_or_else(missing)?.1))
+}
+
 /// A file of the site's own theme (`[map] theme`): its stylesheet, and the fonts and images beside
 /// it. Without a theme the stylesheet is empty, so the page can always ask for it.
 async fn theme(State(a): State<App>, Path(file): Path<String>) -> Reply<Response> {
@@ -533,6 +547,7 @@ pub(super) fn router(
         .route("/theme/{file}", get(theme))
         .route("/api/info", get(info))
         .route("/api/events", get(events))
+        .route("/api/status", get(status))
         .route("/api/blocks", get(|State(a): State<App>| async move { Json(a.map.blocks.clone()) }))
         .route(
             "/api/palette",
@@ -560,6 +575,7 @@ pub async fn serve(listener: tokio::net::TcpListener, map: Arc<Map>, hub: Arc<Hu
         let mut tracker = live::Tracker::default();
         let mut ticks = 0u64;
         let (mut filed, mut pockets) = (hub.containers.version(), Vec::new());
+        let mut reported = None;
         loop {
             interval.tick().await;
             // Once a second, whether or not a map is open: who was last seen where is only known
@@ -585,6 +601,13 @@ pub async fn serve(listener: tokio::net::TcpListener, map: Arc<Map>, hub: Arc<Hu
                 if now != pockets {
                     send(&map.events, "carried", Value::Array(now.clone()));
                     pockets = now;
+                }
+            }
+            // the site's status file, when it was rewritten (new maps read /api/status)
+            if let Some(path) = map.cfg.status.as_ref().filter(|_| ticks.is_multiple_of(4) && map.events.receiver_count() > 0) {
+                if let Some((written, value)) = read_status(path).await.filter(|(written, _)| reported != Some(*written)) {
+                    reported = Some(written);
+                    send(&map.events, "status", value);
                 }
             }
             // open maps hear about lost archive writes as they happen (new ones read /api/info)
@@ -623,6 +646,21 @@ pub async fn serve(listener: tokio::net::TcpListener, map: Arc<Map>, hub: Arc<Hu
 #[cfg(test)]
 mod tests {
     use super::origin;
+
+    #[tokio::test]
+    async fn a_status_file_is_read_only_when_it_is_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("status.json");
+        assert!(super::read_status(&path).await.is_none(), "no file yet");
+        std::fs::write(&path, r#"{"title":"Hill","progress":{"done":2,"total":8}"#).unwrap();
+        assert!(super::read_status(&path).await.is_none(), "half written");
+        std::fs::write(&path, "[1,2,3]").unwrap();
+        assert!(super::read_status(&path).await.is_none(), "not an object");
+        std::fs::write(&path, r#"{"title":"Hill","progress":{"done":2,"total":8}}"#).unwrap();
+        assert_eq!(super::read_status(&path).await.unwrap().1["progress"]["total"], 8);
+        std::fs::write(&path, format!(r#"{{"title":"{}"}}"#, "x".repeat(super::STATUS_LIMIT as usize))).unwrap();
+        assert!(super::read_status(&path).await.is_none(), "too large to send to every viewer");
+    }
 
     #[test]
     fn a_policy_names_only_the_origin_of_where_heads_come_from() {

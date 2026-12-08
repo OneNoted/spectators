@@ -1,6 +1,7 @@
 // The map server's HTTP API (see src/map/http.rs).
 
 import type { EntityDelta } from "./entities";
+import type { Status } from "./project";
 
 export interface Dimension {
   id: string;
@@ -41,6 +42,8 @@ export interface Info {
   join: string | null;
   /** Where a player's head comes from, with `{uuid}` where their id goes. */
   heads: string | null;
+  /** Whether the site reports on a project (`/api/status`). */
+  status?: boolean;
 }
 export interface Blocks {
   names: string[];
@@ -157,6 +160,7 @@ export class Api {
     return new Uint8Array(await r.arrayBuffer());
   }
   tiles = (world: string, dim: string) => this.json<{ tiles: TileRef[] }>(`${this.dim(world, dim)}/tiles`);
+  status = () => this.json<Status>("/api/status");
   async tile(world: string, dim: string, [level, x, z, version]: TileRef, signal?: AbortSignal): Promise<ArrayBuffer> {
     const r = await fetch(`${this.base}${this.dim(world, dim)}/tile/${level}/${x}/${z}?v=${version}`, { signal });
     if (!r.ok) throw new Error(`tile ${level}/${x}/${z}: ${r.status}`);
@@ -184,6 +188,7 @@ export class Api {
     tiles(e: { world: string; dimension: string; tiles: TileRef[] }): void;
     markers(e: { world: string; dimension: string }): void; containers(): void; carried(list: Carried[]): void;
     archive(e: ArchiveHealth): void;
+    status(s: Status): void;
     resync(): void;
   }): EventSource {
     const es = new EventSource(this.base + "/api/events");
@@ -194,6 +199,7 @@ export class Api {
     es.addEventListener("containers", () => on.containers());
     es.addEventListener("carried", (e) => on.carried(JSON.parse((e as MessageEvent<string>).data) as Carried[]));
     es.addEventListener("archive", (e) => on.archive(JSON.parse((e as MessageEvent<string>).data)));
+    es.addEventListener("status", (e) => on.status(JSON.parse((e as MessageEvent<string>).data) as Status));
     // we fell behind (or the connection dropped and came back): some updates were missed
     es.addEventListener("resync", () => on.resync());
     let opened = false;

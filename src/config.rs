@@ -112,6 +112,10 @@ pub struct MapConfig {
     /// A folder with the site's own look for the map: its `theme.css` is loaded after the map's
     /// stylesheet, and the fonts and images beside it are served under `theme/`.
     pub theme: Option<PathBuf>,
+    /// A JSON file that says what is going on in the world: a project's progress, what each
+    /// subject is doing, and the boxes it is working in. The map shows it and follows its changes.
+    /// Whatever writes the file is yours; the README has its fields.
+    pub status: Option<PathBuf>,
     /// Where a player's head comes from, as a picture: a URL with `{uuid}` in it, such as a skin
     /// renderer's face endpoint. Players and subjects are then drawn with their heads, and creatures
     /// with the face of a skin that looks like their kind (asked for by its texture id where the
@@ -170,6 +174,7 @@ impl Default for MapConfig {
             seed: None,
             palette: None,
             theme: None,
+            status: None,
             heads: None,
             join_address: None,
         }

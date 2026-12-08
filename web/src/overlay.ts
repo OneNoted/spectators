@@ -3,6 +3,7 @@
 import type { Cell, Grid, Marker, Stored, Structure, Subject } from "./api";
 import { age, bounds, toScreen, type Camera, type Size } from "./camera";
 import type { Entity, EntityClass } from "./entities";
+import type { Area } from "./project";
 import { gather } from "./gather";
 import { mobSkin } from "./mobs";
 
@@ -160,6 +161,8 @@ export interface Scene {
   entities: Entity[];
   /** How many blocks under the surface an entity is: 0 on it or above it. */
   below: (e: Entity) => number;
+  /** Where a project's work is, and how much of each box is done. */
+  areas: Area[];
   /** Containers a subject has looked into, and how many of what is being searched for each holds. */
   containers: Stored[];
   holding: Map<Stored, number> | null;
@@ -231,6 +234,7 @@ export class Overlay {
       const [px, py] = toScreen(s.camera, s.size, p.x, p.z);
       return [px - 16, py - 16, px + 16, py + 16];
     });
+    this.areas(s);
     if (s.chunkGrid) this.chunkGrid(s);
     if (s.grid) this.cells(s, s.grid);
     if (s.hover && s.camera.scale >= 6) this.block(s, s.hover);
@@ -240,6 +244,37 @@ export class Overlay {
     this.containers(s);
     this.entities(s);
     for (const subject of s.subjects) this.subject(s, subject);
+  }
+
+  /** A project's boxes: what is still to do is shaded, the more the darker; what is done keeps a thin line. */
+  private areas(s: Scene): void {
+    const { ctx } = this;
+    for (const a of s.areas) {
+      const [x0, z0, x1, z1] = a.box;
+      const [px, py] = toScreen(s.camera, s.size, Math.min(x0, x1), Math.min(z0, z1));
+      const [w, h] = [(Math.abs(x1 - x0) + 1) * s.camera.scale, (Math.abs(z1 - z0) + 1) * s.camera.scale];
+      if (px > s.size.w || py > s.size.h || px + w < 0 || py + h < 0) continue;
+      const left = 1 - Math.min(1, Math.max(0, a.done ?? 0));
+      if (left > 0.002) {
+        ctx.fillStyle = faint(look.player, 0.1 + 0.3 * left);
+        ctx.fillRect(px, py, w, h);
+      }
+      if (w >= 6) {
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = faint(left > 0.002 ? look.player : look.paper, left > 0.002 ? 0.7 : 0.35);
+        ctx.strokeRect(Math.round(px) + 0.5, Math.round(py) + 0.5, Math.round(w) - 1, Math.round(h) - 1);
+      }
+      if (a.label && w > 70 && h > 22) {
+        ctx.font = `600 12px ${look.face}`;
+        ctx.textBaseline = "top";
+        ctx.lineWidth = 3;
+        ctx.lineJoin = "round";
+        ctx.strokeStyle = faint(look.ink, 0.9);
+        ctx.strokeText(a.label, px + 5, py + 5);
+        ctx.fillStyle = look.paper;
+        ctx.fillText(a.label, px + 5, py + 5);
+      }
+    }
   }
 
   private chunkGrid(s: Scene): void {

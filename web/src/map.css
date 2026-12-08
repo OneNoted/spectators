@@ -106,6 +106,112 @@ body.side-closed #side {
   margin-top: var(--space-1);
 }
 
+/* a project the site reports on: one line above the tabs, and its own tab */
+#headline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-1) var(--space-3);
+  align-items: baseline;
+  margin: 0 var(--space-4) var(--space-3);
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-2);
+  background: none;
+  font-size: var(--type-small);
+  text-align: left;
+  cursor: pointer;
+}
+#headline:hover {
+  border-color: var(--line-strong);
+}
+#headline .what {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#headline .bar {
+  grid-column: 1 / -1;
+}
+#panel .progress,
+#panel .figures,
+#panel .spark,
+#panel .subject-status {
+  margin: var(--space-3) var(--space-4);
+}
+#panel .progress .amount {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: 0 0 var(--space-2);
+}
+#panel .progress strong {
+  font-size: 1.75rem;
+  font-weight: var(--weight-regular);
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+.figures {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-1) var(--space-3);
+}
+.figures dt,
+.figures dd {
+  margin: 0;
+}
+.figures dd {
+  font-size: var(--type-ui);
+  text-align: right;
+}
+.spark {
+  color: var(--key);
+}
+.spark svg {
+  display: block;
+  width: 100%;
+  height: 1.75rem;
+}
+.spark path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.spark figcaption {
+  margin-top: var(--space-1);
+}
+#panel .subject-status {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+#panel .subject-status > * {
+  margin: var(--space-2) 0 0;
+}
+#panel .subject-status .who-line {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: var(--type-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.subject-status .who-line:hover strong {
+  color: var(--key-text);
+}
+.subject-status .who-line strong {
+  font-weight: var(--weight-medium);
+}
+#panel .stale {
+  color: var(--danger-text);
+}
+
 /* kinds of place: tags that switch a kind on and off */
 .kinds {
   display: flex;
@@ -417,6 +523,12 @@ body.side-closed #side {
   border-radius: 50%;
   background: var(--mark-ink);
   box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--mark-paper) 45%, transparent);
+}
+.key.area::before {
+  width: 0.75rem;
+  height: 0.75rem;
+  border: 1px solid var(--mark-player);
+  background: color-mix(in srgb, var(--mark-player) 30%, transparent);
 }
 .key.grid::before {
   width: 0.75rem;
