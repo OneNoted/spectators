@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { OFF_ROUTE, onRoute, strokes, wording, type Doing } from "../src/activity";
+import { away, OFF_ROUTE, onRoute, strokes, wording, type Doing } from "../src/activity";
 
 const flat = (x: number, _y: number, z: number): [number, number] => [x, z];
 
@@ -82,4 +82,16 @@ test("a subject that has left its route has no route drawn, and its trail ends a
   expect(out[0]!.points).toEqual([[0, 9], [4, 9], [9.5, 9]]);
   // a floor above the route is not on it
   expect(onRoute(long, [9.5, 64 + 2 * OFF_ROUTE + 1, 0.5])).toBe(-1);
+});
+
+test("a work area is fainter and empty while its subject is somewhere else", () => {
+  const d: Doing = { name: "bot-a", area: [0, 0, 15, 15] };
+  expect(away(d, [8, 64, 8])).toBe(false);
+  expect(away(d, [17.5, 64, 8])).toBe(false); // a step outside is still at work
+  expect(away(d, [30, 64, 8])).toBe(true);
+  const [here] = strokes(d, flat, () => 64, [8, 64, 8]);
+  const [gone] = strokes(d, flat, () => 64, [30, 64, 8]);
+  expect(here!.fill).toBeGreaterThan(0);
+  expect(gone!.fill).toBeUndefined();
+  expect(gone!.alpha).toBeLessThan(here!.alpha);
 });

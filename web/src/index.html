@@ -56,7 +56,8 @@
 
         <div id="view-mode" class="seg float" role="radiogroup" aria-label="How the land is shown">
           <label><input type="radio" name="view" value="map" checked />Map</label>
-          <label title="The land in three dimensions: click to look around and fly with W A S D, or drag to turn it"><input type="radio" name="view" value="relief" />3D</label>
+          <label id="view-relief" title="The land in three dimensions: click to look around and fly with W A S D, or drag to turn it"><input type="radio" name="view" value="relief" /><span>3D</span></label>
+          <a id="view-real" title="The world in real blocks, flying free" hidden>3D</a>
         </div>
         <div id="relief-mode" class="seg float" role="radiogroup" aria-label="What to show of the project" hidden>
           <label title="The land as it is; what stands above the project's target is tinted"><input type="radio" name="relief" value="now" checked />Now</label>
