@@ -524,7 +524,7 @@ body.relief #bar {
   visibility: hidden;
 }
 body.relief #readout::before {
-  content: "Click to look around, W A S D to fly. Or drag to turn, shift-drag to move, scroll to zoom.";
+  content: "Click or drag to look around, W A S D to fly. Shift-drag to move, scroll to zoom.";
   position: absolute;
   color: var(--text-muted);
   white-space: nowrap;
