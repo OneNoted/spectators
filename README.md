@@ -151,6 +151,19 @@ With a project that has a target `surface` (below), three ways of looking at it 
 
 It is a height map, not the world: one top block and one height per column. So there are no caves, overhangs, trees with air under them or builds with rooms, and the side of a cliff is one earth colour whatever it is made of. It shows a square of 320 columns (192 on a narrow screen) around the point looked at.
 
+### A viewer with real blocks
+
+The map can also hand the world to a 3D viewer of your own: a page that draws real blocks from a subject's point of view, with whichever renderer you choose. spectators ships none. A renderer worth using needs the game's block models and textures, and those are Mojang's: they don't belong in this repository or its releases. What it does is serve your viewer and give it the world to draw.
+
+Point `[map] viewer` at a folder with an `index.html` and whatever it loads. The folder is served under `view/`, and each subject's card on the map gets *Watch in 3D*, which opens `view/#<name>`. Only files in that folder are served, by plain names (page, scripts, styles, WebAssembly, pictures, fonts, JSON). Whoever can open the map can open the viewer; if its files shouldn't go to everyone the map goes to, give `view/` a rule of its own in whatever sits in front.
+
+The viewer gets its data from two places:
+
+- `GET /api/w/<world>/<dimension>/chunk/<x>/<z>` is one chunk as the game sent it: `(length: u32, packet)*`, gzipped. The first packet is the server's `level_chunk_with_light` (its id, then its body), the rest are the block updates, block entity data and light update that came after it, in the order to replay them. A chunk a subject has loaded right now is served as it stands (`x-live: 1`), any other from the archive, and `404` means nobody has seen it.
+- `GET /api/view/<name>` is a feed as server-sent events: `place` (the world, the dimension and its height limits, the subject's name and id) when it changes, `pose` (`[x, y, z, yaw, pitch, on_ground]`, up to twenty times a second), `chunk` and `forgot` (`{x, z}`) as the subject loads and unloads chunks, `blocks` (`[[x, y, z, state], …]`) as blocks change, `light` (`{x, z}`: ask for that chunk again), `moved` (another dimension, or too far behind: start over) and `offline`. What other subjects in the same world load and change arrives on the same stream, since it is the same land.
+
+Packets and block states are Minecraft 26.3's, so a renderer that reads the game's chunk packets can be fed without translating anything.
+
 ### A project on the map
 
 The map can report on something the subjects are working on: a dig, a build, a farm. It doesn't work the numbers out. You write them to a JSON file, from a script, a cron job or the bot itself, and name the file in `[map] status`. The map reads it again whenever it changes and tells every open page. Write it to a temporary name and rename it, so it is never read half-written; a file caught halfway is ignored until it is whole.

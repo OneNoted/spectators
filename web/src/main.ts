@@ -960,6 +960,8 @@ function select(hit: Hit | null, fly = false): void {
           closeCard();
         }),
       );
+    // the site's own 3D viewer, if it has one: the world from this subject's eyes
+    if (info?.viewer && !embedded) acts.append(el("a", { className: "button plain compact", href: `view/#${encodeURIComponent(hit.item.name)}`, textContent: "Watch in 3D" }));
   } else if (hit.type !== "entity") acts.append(act("Pin this", () => editPin({ x: Math.round(x), y, z: Math.round(z), label: hit.type === "structure" ? label(hit.item.kind) : hit.type === "container" ? boxName(hit.item) : label(exploreSet), color: BANNERS[0]!, note: "" })));
   body.push(acts);
   card.replaceChildren(...body);

@@ -125,6 +125,11 @@ pub struct MapConfig {
     /// The address spectators join in Minecraft, as they would type it. The map then says how to
     /// watch from the game. Leave it out when the cam isn't open to the map's visitors.
     pub join_address: Option<String>,
+    /// A folder with a 3D viewer of your own: a page (`index.html`) and its files, served under
+    /// `view/`. The map then offers to watch each subject in it. The viewer draws the world from
+    /// the chunks and changes the map server hands out; which renderer it uses, and where that
+    /// gets its textures, is the site's business.
+    pub viewer: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -174,6 +179,7 @@ impl Default for MapConfig {
             seed: None,
             palette: None,
             theme: None,
+            viewer: None,
             status: None,
             heads: None,
             join_address: None,
@@ -205,6 +211,7 @@ impl Config {
             i.script = resolve(&i.script).canonicalize().unwrap_or_else(|_| resolve(&i.script));
         }
         cfg.map.palette = cfg.map.palette.as_deref().map(resolve);
+        cfg.map.viewer = cfg.map.viewer.as_deref().map(resolve);
         if let Some(id) = &cfg.archive.world_id {
             // it becomes part of a directory name and of the map's URLs
             anyhow::ensure!(plain(id), "[archive] world_id must be 1 to 48 letters, digits, '_' or '-' (got {id:?})");

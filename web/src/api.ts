@@ -44,6 +44,8 @@ export interface Info {
   heads: string | null;
   /** Whether the site reports on a project (`/api/status`). */
   status?: boolean;
+  /** Whether the site has a 3D viewer of its own (`view/#<subject>`, see the README). */
+  viewer?: boolean;
 }
 export interface Blocks {
   names: string[];
