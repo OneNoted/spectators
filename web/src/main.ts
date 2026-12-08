@@ -1,9 +1,10 @@
 // The map page: state, input and the panels around the map.
 
 import { Api, type ArchiveHealth, type Biome, type Blocks, type Carried, type Cell, type Grid, type Info, type Marker, type Stored, type Structure, type Subject, type World } from "./api";
-import { age, bounds, clampScale, formatHash, levelFor, parseHash, scaleBar, toWorld, zoomAt, type Camera, type Size } from "./camera";
+import { age, bounds, clampScale, formatHash, levelFor, parseHash, scaleBar, toScreen, toWorld, zoomAt, type Camera, type Size } from "./camera";
 import { Entities, type Entity } from "./entities";
 import { Renderer, type GpuTile, type Layer } from "./gl";
+import { mobSkin } from "./mobs";
 import { glyphPath, headUrl, label, Overlay, restyle, sealColour, useHeads, type Hit } from "./overlay";
 import { describeLight, TileStore, UNKNOWN } from "./tiles";
 
@@ -14,6 +15,9 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLEl
   return node;
 };
 const fmt = (n: number): string => Math.round(n).toLocaleString("en-US");
+/** A kind's name as it is written on the page: "ancient city" is "Ancient city". */
+const sentence = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
+const named = (kind: string): string => sentence(label(kind));
 const BANNERS = ["#ff6b6b", "#f0932b", "#f4c542", "#4cb46a", "#6aa5ff", "#a583f0", "#f4f5f7", "#0f1114"];
 /** A choice the viewer made, kept in this browser. Storage may be off (a private window, an embed). */
 const recall = (key: string): string | null => {
@@ -33,14 +37,16 @@ const remember = (key: string, value: string): void => {
 
 // ---------------------------------------------------------------- theme
 
-/** Dark, light, or whichever the system asks for. Set before anything is drawn. */
-type Theme = "dark" | "light" | "system";
-let theme: Theme = (["dark", "light", "system"] as const).find((t) => t === recall("spectators.theme")) ?? "system";
+/** The ground: dark, light, or whichever the system asks for ("auto"). The page ships dark, so
+ * that is what shows until a viewer chooses otherwise; the choice is kept in their browser. */
+type Theme = "dark" | "light" | "auto";
+const chosen = recall("spectators.theme");
+// "system" is what "auto" was called before
+let theme: Theme = chosen === "system" ? "auto" : ((["dark", "light", "auto"] as const).find((t) => t === chosen) ?? "dark");
 /** Called with the theme in place: the marks on the map take their colours from it. */
 let themed = (): void => restyle();
 function applyTheme(): void {
-  if (theme === "system") delete document.documentElement.dataset.theme;
-  else document.documentElement.dataset.theme = theme;
+  document.documentElement.dataset.theme = theme;
   themed();
 }
 applyTheme();
@@ -92,7 +98,7 @@ let showPlayers = true;
 let showMonsters = true;
 let showCreatures = true;
 let showThings = true;
-/** Whether what is in the caves under the surface is drawn (hollow) or left out. */
+/** Whether what is in the caves under the surface is drawn (faint, from close up) or left out. */
 let showBelow = true;
 /** What the subjects found in the containers they opened, in every dimension of this world, and what they carry. */
 let stored: Stored[] = [];
@@ -100,7 +106,7 @@ let carried: Carried[] = [];
 let showContainers = true;
 /** The containers that hold what the search box asks for, with how many. */
 let holding: Map<Stored, number> | null = null;
-/** Who the last `subjects` event listed, to tell when the people in the legend change. */
+/** Who the last `subjects` event listed, to tell when the people in the list change. */
 let people = "";
 let grid: Grid | null = null;
 let exploreSet = "";
@@ -204,6 +210,7 @@ let hashTimer = 0;
 function setCamera(next: Camera, opts: { keepFollow?: boolean } = {}): void {
   camera = { x: next.x, z: next.z, scale: clampScale(next.scale) };
   if (!opts.keepFollow && follow) setFollow(false);
+  if (!card.hidden && cardAt) place(card, ...toScreen(camera, size, ...cardAt));
   invalidate();
   clearTimeout(hashTimer);
   hashTimer = window.setTimeout(() => {
@@ -217,11 +224,17 @@ function flyTo(x: number, z: number, minScale = 2): void {
 function fit(): void {
   const box = tiles.extent();
   if (!box) return;
-  // keep the drawing clear of the legend when it is open beside the map
-  const legend = $("legend").getBoundingClientRect();
-  const inset = !embedded && size.w > 720 && !$("legend").classList.contains("folded") ? legend.right + 12 : 0;
-  const scale = Math.min(4, Math.min((size.w - inset) / (box[2] - box[0]), size.h / (box[3] - box[1])) * 0.9);
-  setCamera({ x: (box[0] + box[2]) / 2 - inset / 2 / scale, z: (box[1] + box[3]) / 2, scale });
+  const scale = Math.min(4, Math.min(size.w / (box[2] - box[0]), size.h / (box[3] - box[1])) * 0.9);
+  setCamera({ x: (box[0] + box[2]) / 2, z: (box[1] + box[3]) / 2, scale });
+}
+
+/** The column for finding things: beside the map on a wide screen, a sheet at the bottom of a
+ * narrow one, where shut means only its handle and the search field show. */
+const narrow = matchMedia("(max-width: 720px)");
+function setSide(open: boolean): void {
+  document.body.classList.toggle("side-closed", !open);
+  $("grip").setAttribute("aria-expanded", String(open));
+  $("unfold").hidden = open || embedded;
 }
 
 // ---------------------------------------------------------------- data
@@ -326,7 +339,7 @@ async function refreshNear(): Promise<void> {
   invalidate();
 }
 
-// ---------------------------------------------------------------- the legend panel
+// ---------------------------------------------------------------- the list beside the map
 
 const distance = (x: number, z: number): number => Math.hypot(x - camera.x, z - camera.z);
 const seal = (kind: string): HTMLElement => {
@@ -352,18 +365,20 @@ function renderPanel(): void {
     const counts = new Map<string, number>();
     for (const s of structures) counts.set(s.kind, (counts.get(s.kind) ?? 0) + 1);
     const people = peopleRows(q);
-    if (people.length) out.push(el("ul", { className: "places people" }, people));
+    if (people.length) out.push(el("h2", { textContent: "Players" }), el("ul", { className: "places" }, people));
     const things = q.length < 2 ? [] : itemRows(q);
-    if (things.length) out.push(el("ul", { className: "places people" }, things));
+    if (things.length) out.push(el("h2", { textContent: "Items" }), el("ul", { className: "places" }, things));
     if (tab === "found" && !q) {
       if (!structures.length) out.push(el("p", { textContent: "No structures found in the stored chunks yet. They're recognised from what's in a chunk: bells, bookshelves, spawners, portal frames and more." }));
       else {
         out.push(
+          el("h2", { textContent: "Places" }),
           el(
             "div",
             { className: "kinds" },
-            [...counts.entries()].map(([kind, n]) => {
-              const b = el("button", { className: "kind", title: `Show or hide ${label(kind)} on the map` }, [seal(kind), label(kind), el("span", { className: "n", textContent: String(n) })]);
+            // the most common first, and always in the same order
+            [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([kind, n]) => {
+              const b = el("button", { className: "tag", title: `Show or hide ${label(kind)} on the map` }, [seal(kind), named(kind), el("span", { className: "n", textContent: String(n) })]);
               b.setAttribute("aria-pressed", String(!hiddenKinds.has(kind)));
               b.onclick = () => {
                 if (!hiddenKinds.delete(kind)) hiddenKinds.add(kind);
@@ -379,7 +394,7 @@ function renderPanel(): void {
     const pins = q ? markers.filter((m) => m.label.toLowerCase().includes(q) || m.note.toLowerCase().includes(q)) : [];
     const found = structures.filter((s) => !hiddenKinds.has(s.kind) && (!q || label(s.kind).includes(q) || s.detail.includes(q))).sort((a, b) => distance(a.x, a.z) - distance(b.x, b.z));
     const items = [...pins.map(markerRow), ...found.slice(0, 80).map(structureRow)];
-    if (items.length) out.push(el("ul", { className: "places" }, items));
+    if (items.length) out.push(...(q ? [el("h2", { textContent: "Places" })] : []), el("ul", { className: "places" }, items));
     else if (q && !people.length && !things.length) out.push(el("p", { textContent: `Nothing called "${query.trim()}" yet. Try a kind of place, like village or spawner, an item like iron, or coordinates like 120 -340.` }));
   } else if (tab === "pins") {
     if (!markers.length) out.push(el("p", { textContent: info?.can_edit === false ? "No pins yet." : "No pins yet. Right-click the map (or press and hold) where you want one." }));
@@ -398,7 +413,7 @@ function row(icon: HTMLElement, name: string, sub: string, right: HTMLElement, g
 }
 function structureRow(s: Structure): HTMLElement {
   const current = selected?.type === "structure" && selected.item === s;
-  return el("li", {}, [row(seal(s.kind), label(s.kind), s.detail ? label(s.detail) : "", far(s.x, s.z), () => select({ type: "structure", item: s }, true), current)]);
+  return el("li", {}, [row(seal(s.kind), named(s.kind), s.detail ? label(s.detail) : "", far(s.x, s.z), () => select({ type: "structure", item: s }, true), current)]);
 }
 function markerRow(m: Marker): HTMLElement {
   const flag = el("span", { className: "flag" });
@@ -411,11 +426,11 @@ const who = (kind: string, away: boolean, uuid?: string | null): HTMLElement => 
   const url = headUrl(uuid);
   const mark = el("span", { className: `who ${kind}${away ? " away" : ""}` });
   if (!url) return mark;
-  const face = el("img", { className: `who face${away ? " away" : ""}`, src: url, alt: "", width: 16, height: 16 });
+  const face = el("img", { className: `who face${away ? " away" : ""}`, src: url, alt: "", width: 24, height: 24 });
   face.onerror = () => face.replaceWith(mark);
   return face;
 };
-const elsewhere = (d: string): HTMLElement => el("span", { className: "far", textContent: label((world?.dimensions.find((x) => x.id === d)?.name ?? d).replace(/^minecraft:/, "").replace(/^the_/, "")) });
+const elsewhere = (d: string): HTMLElement => el("span", { className: "far", textContent: named((world?.dimensions.find((x) => x.id === d)?.name ?? d).replace(/^minecraft:/, "").replace(/^the_/, "")) });
 const where = (p: { x: number; z: number; dimension: string }): HTMLElement => (p.dimension === dim ? far(p.x, p.z) : elsewhere(p.dimension));
 /** Go to something that may be in another dimension. */
 function visit(hit: Hit & { item: { x: number; z: number; dimension: string } }): void {
@@ -480,7 +495,7 @@ function peopleRows(q: string): HTMLElement[] {
 
 function explorePanel(): Node[] {
   const sets = (info?.sets ?? []).filter((s) => dimName().endsWith(s.dimension));
-  const choose = el("select", { ariaLabel: "Kind of structure" }, [el("option", { value: "", textContent: "Choose a structure" }), ...sets.map((s) => el("option", { value: s.name, textContent: label(s.name), selected: s.name === exploreSet }))]);
+  const choose = el("select", { className: "field", ariaLabel: "Kind of structure" }, [el("option", { value: "", textContent: "Choose a structure" }), ...sets.map((s) => el("option", { value: s.name, textContent: named(s.name), selected: s.name === exploreSet }))]);
   choose.onchange = () => {
     exploreSet = choose.value;
     exploreList = [];
@@ -526,6 +541,8 @@ const dimName = (): string => world?.dimensions.find((d) => d.id === dim)?.name 
 // ---------------------------------------------------------------- selection card and context menu
 
 const card = $<HTMLDivElement>("card");
+/** The block the card is about: when the view moves under an open card, the card goes with it. */
+let cardAt: [number, number] | null = null;
 function closeCard(): void {
   card.hidden = true;
 }
@@ -543,7 +560,7 @@ const copy = (text: string, button: HTMLButtonElement): void => {
   });
 };
 const act = (text: string, run: (b: HTMLButtonElement) => void): HTMLButtonElement => {
-  const b = el("button", { className: "quiet", textContent: text });
+  const b = el("button", { className: "button plain compact", textContent: text });
   b.onclick = () => run(b);
   return b;
 };
@@ -552,6 +569,8 @@ function select(hit: Hit | null, fly = false): void {
   selected = hit;
   invalidate();
   if (!hit) return closeCard();
+  // on a narrow screen the list would cover what was picked
+  if (narrow.matches) setSide(false);
   const { x, z } = hit.type === "cell" ? { x: (hit.item.candidate?.[0] ?? 0) * 16 + 8, z: (hit.item.candidate?.[1] ?? 0) * 16 + 8 } : hit.item;
   if (fly) flyTo(x, z);
   const y = hit.type === "cell" ? null : hit.item.y;
@@ -559,7 +578,7 @@ function select(hit: Hit | null, fly = false): void {
   const body: Node[] = [];
   if (hit.type === "structure") {
     const s = hit.item;
-    body.push(el("h3", { className: "kind", textContent: label(s.kind) }));
+    body.push(el("h3", { textContent: named(s.kind) }));
     const facts = [s.detail && label(s.detail), s.chunks > 1 && `across ${s.chunks} chunks`].filter(Boolean).join(", ");
     if (facts) body.push(el("p", { textContent: facts }));
   } else if (hit.type === "marker") {
@@ -576,7 +595,7 @@ function select(hit: Hit | null, fly = false): void {
     if (ender?.packed?.length) body.push(el("h4", { textContent: "Packed inside its boxes" }), itemList(ender.packed));
   } else if (hit.type === "container") {
     const c = hit.item;
-    body.push(el("h3", { textContent: boxName(c)[0]!.toUpperCase() + boxName(c).slice(1) }));
+    body.push(el("h3", { textContent: sentence(boxName(c)) }));
     body.push(el("p", { textContent: `Seen ${age(Date.now() / 1000 - c.seen)} by ${c.by}. ${c.used ? `${c.used} of ${c.slots} slots in use.` : "It was empty."}` }));
     if (c.items.length) body.push(itemList(c.items));
     if (c.packed?.length) body.push(el("h4", { textContent: "Packed inside its boxes" }), itemList(c.packed));
@@ -585,11 +604,12 @@ function select(hit: Hit | null, fly = false): void {
     const what = e.class === "player" ? "Player" : e.name ? label(e.kind) : "";
     const seen = e.left === null ? `seen by ${e.by}` : `last seen ${age(Date.now() / 1000 - e.left)} by ${e.by}`;
     const line = what ? `${what}, ${seen}` : seen;
-    body.push(el("h3", { textContent: e.name ?? label(e.kind) }), el("p", { textContent: line[0]!.toUpperCase() + line.slice(1) }));
+    body.push(el("h3", { textContent: e.name ?? named(e.kind) }), el("p", { textContent: sentence(line) }));
+    if (hit.n) body.push(el("p", { textContent: `One of ${fmt(hit.n)} together here. Zoom in to tell them apart.` }));
     const under = below(e);
     if (under) body.push(el("p", { textContent: `${fmt(under)} ${under === 1 ? "block" : "blocks"} below the surface.` }));
   } else {
-    body.push(el("h3", { textContent: `${label(exploreSet)} spot` }), el("p", { textContent: hit.item.found ? "Found." : hit.item.candidate_known ? "This chunk has been seen. If nothing is marked here, the biome didn't allow one." : "Nobody has seen this chunk yet." }));
+    body.push(el("h3", { textContent: `${named(exploreSet)} spot` }), el("p", { textContent: hit.item.found ? "Found." : hit.item.candidate_known ? "This chunk has been seen. If nothing is marked here, the biome didn't allow one." : "Nobody has seen this chunk yet." }));
   }
   body.push(el("p", { className: "num", textContent: where }));
   const acts = el("div", { className: "acts" }, [act("Copy coordinates", (b) => copy(`${Math.round(x)} ${y === null ? "~" : Math.round(y)} ${Math.round(z)}`, b))]);
@@ -606,8 +626,8 @@ function select(hit: Hit | null, fly = false): void {
   } else if (hit.type !== "entity") acts.append(act("Pin this", () => editPin({ x: Math.round(x), y, z: Math.round(z), label: hit.type === "structure" ? label(hit.item.kind) : hit.type === "container" ? boxName(hit.item) : label(exploreSet), color: BANNERS[0]!, note: "" })));
   body.push(acts);
   card.replaceChildren(...body);
-  const [px, py] = [(x - camera.x) * camera.scale + size.w / 2, (z - camera.z) * camera.scale + size.h / 2];
-  place(card, px, py);
+  cardAt = [x, z];
+  place(card, ...toScreen(camera, size, x, z));
   if (tab !== "explore") renderPanel();
 }
 
@@ -842,7 +862,22 @@ document.addEventListener("pointerdown", (e) => {
 $("zoom-in").onclick = () => setCamera(zoomAt(camera, size, size.w / 2, size.h / 2, 1.6), { keepFollow: follow });
 $("zoom-out").onclick = () => setCamera(zoomAt(camera, size, size.w / 2, size.h / 2, 1 / 1.6), { keepFollow: follow });
 $("zoom-fit").onclick = fit;
-$("layers-toggle").onclick = (e) => (e.currentTarget as HTMLElement).setAttribute("aria-expanded", String(document.body.classList.toggle("layers-open")));
+/** The layers stay open while the map is looked at, on a wide screen. On a narrow one they cover
+ * it, so touching the map puts them away. */
+function setLayers(open: boolean): void {
+  $("layers").hidden = !open;
+  $("layers-toggle").setAttribute("aria-expanded", String(open));
+}
+$("layers-toggle").onclick = () => setLayers($("layers").hasAttribute("hidden"));
+mapEl.addEventListener("pointerdown", () => {
+  if (narrow.matches) setLayers(false);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("layers").hidden && !dialog.open) {
+    setLayers(false);
+    $("layers-toggle").focus();
+  }
+});
 
 for (const r of document.querySelectorAll<HTMLInputElement>('input[name="layer"]')) {
   r.onchange = () => {
@@ -921,12 +956,23 @@ $<HTMLInputElement>("search").oninput = (e) => {
 $<HTMLInputElement>("search").onkeydown = (e) => {
   if (e.key === "Enter") $("panel").querySelector<HTMLButtonElement>(".places button")?.click();
 };
-$("fold").onclick = (e) => {
-  const folded = $("legend").classList.toggle("folded");
-  const b = e.currentTarget as HTMLButtonElement;
-  b.textContent = folded ? "Show" : "Hide";
-  b.setAttribute("aria-expanded", String(!folded));
+$("fold").onclick = () => {
+  setSide(false);
+  $("unfold").focus();
 };
+$("unfold").onclick = () => {
+  setSide(true);
+  $("fold").focus();
+};
+$("grip").onclick = () => setSide(document.body.classList.contains("side-closed"));
+// typing in the search field of a shut sheet opens it: the answers are in it
+$<HTMLInputElement>("search").onfocus = () => {
+  if (narrow.matches) setSide(true);
+};
+// The shut sheet's height, for what sits just above it (the card, the way back to everything).
+new ResizeObserver(() => {
+  if (narrow.matches && document.body.classList.contains("side-closed")) document.body.style.setProperty("--sheet", `${$("side").offsetHeight}px`);
+}).observe($("side"));
 $<HTMLSelectElement>("dimension").onchange = (e) => void openDimension((e.target as HTMLSelectElement).value);
 window.addEventListener("hashchange", () => {
   const h = parseHash(location.hash);
@@ -947,9 +993,9 @@ async function start(): Promise<void> {
     fullUrl.searchParams.delete("embed");
     full.href = fullUrl.href;
   }
+  // on a narrow screen the map comes first: the sheet starts shut
+  setSide(!narrow.matches && !embedded);
   resize();
-  // on a phone the map comes first: the legend starts folded
-  if (size.w <= 720) $("fold").click();
   requestAnimationFrame(frame);
   try {
     info = await api.info();
@@ -960,10 +1006,24 @@ async function start(): Promise<void> {
     return;
   }
   useHeads(info.heads, invalidate);
+  // the key in the layers shows a face where the map does
+  for (const [row, kind] of [
+    ["monster", "zombie"],
+    ["creature", "cow"],
+    ["below", "spider"],
+  ] as const) {
+    const url = headUrl(mobSkin(kind));
+    const key = document.querySelector<HTMLElement>(`#layers .key.${row}`);
+    if (!url || !key) continue;
+    const face = el("img", { src: url, alt: "" });
+    face.onerror = () => face.remove();
+    if (row === "below") face.style.opacity = "0.5";
+    key.replaceChildren(face);
+  }
   if (info.join && !embedded) {
     const address = info.join;
     $("join-address").textContent = address;
-    $("join-how").textContent = `Minecraft: Java Edition ${info.version}. Add it as a server and join: you arrive in the lobby, where every player being watched has a portal.`;
+    $("join-how").textContent = `Java Edition ${info.version}. Add it as a server: you arrive in a lobby with a portal to each player.`;
     $<HTMLButtonElement>("join-copy").onclick = (e) => copy(address, e.currentTarget as HTMLButtonElement);
     $("join").hidden = false;
   }
@@ -1086,7 +1146,7 @@ async function start(): Promise<void> {
   biomes = await api.biomes(world.id).catch(() => []);
   renderer.setBiomes(biomes);
   const dims = $<HTMLSelectElement>("dimension");
-  dims.replaceChildren(...world.dimensions.map((d) => el("option", { value: d.id, textContent: label(d.name.replace(/^minecraft:/, "").replace(/^the_/, "")) })));
+  dims.replaceChildren(...world.dimensions.map((d) => el("option", { value: d.id, textContent: named(d.name.replace(/^minecraft:/, "").replace(/^the_/, "")) })));
   dims.hidden = world.dimensions.length < 2;
   const from = parseHash(location.hash);
   const startDim = from && world.dimensions.some((d) => d.id === from.dim) ? from.dim : (world.dimensions.find((d) => d.name === "minecraft:overworld") ?? world.dimensions[0]!).id;

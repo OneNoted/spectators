@@ -83,10 +83,13 @@ listen = "127.0.0.1:25568"
 # Block colours of your own, in the format of assets/palette.txt.
 # palette = "palette.txt"
 # Your own colours and typeface for the map: a folder with a theme.css that sets the map's CSS
-# variables (web/src/style.css lists them), and any fonts or images it refers to beside it.
+# variables (web/src/ui.css and web/src/map.css list them), and any fonts or images it refers to
+# beside it.
 # theme = "theme"
 # Draw players and subjects with their heads: a URL with {uuid} where the player's id goes, such as
-# the face endpoint of an NMSR skin renderer. Browsers fetch it themselves.
+# the face endpoint of an NMSR skin renderer. Browsers fetch it themselves. Creatures get a face
+# from it too, from a skin that looks like their kind, if it takes a skin's texture id in place of
+# a uuid (NMSR does).
 # heads = "https://nmsr.example.org/face/{uuid}?width=64"
 # The address spectators join in Minecraft. With it set, the map tells its visitors how to watch
 # from the game. Leave it out if the map's visitors shouldn't be pointed at the cam.
