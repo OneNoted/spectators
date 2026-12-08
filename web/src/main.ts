@@ -528,13 +528,19 @@ for (const r of document.querySelectorAll<HTMLInputElement>('input[name="relief"
   };
 }
 /** Turn, tilt, move and zoom the land with the pointer: `dx`, `dy` in pixels. */
-function turnRelief(dx: number, dy: number, moving: boolean): void {
+function turnRelief(dx: number, dy: number, moving: boolean, mouse = false): void {
   if (moving) {
     const [mx, mz] = pan(orbit, size, dx, dy);
     setCamera({ ...camera, x: camera.x + mx, z: camera.z + mz });
+  } else if (mouse && !following()) {
+    // a mouse looks around as it does in the game, held or captured: the view goes where the mouse goes
+    lookRelief(dx * 1.6, dy * 1.6);
   } else {
-    if (following()) followTurn -= dx * 0.006;
-    orbit = { ...orbit, yaw: orbit.yaw - dx * 0.006, pitch: Math.min(1.5, Math.max(0.12, orbit.pitch + dy * 0.005)) };
+    // A finger takes hold of the land and turns it; a mouse turns the view, the other way round.
+    // Around someone followed both swing the eye around them.
+    const turn = (mouse ? dx : -dx) * 0.006;
+    if (following()) followTurn += turn;
+    orbit = { ...orbit, yaw: orbit.yaw + turn, pitch: Math.min(1.5, Math.max(0.12, orbit.pitch + dy * 0.005)) };
     invalidate();
   }
 }
@@ -1283,7 +1289,7 @@ mapEl.addEventListener("pointermove", (e) => {
     const [dx, dy] = [x - p.x, y - p.y];
     drag.moved += Math.abs(dx) + Math.abs(dy);
     if (pointers.size === 1) {
-      if (drag.moved > 3) turnRelief(dx, dy, e.shiftKey);
+      if (drag.moved > 3) turnRelief(dx, dy, e.shiftKey, e.pointerType === "mouse");
     } else if (pointers.size === 2) {
       // two fingers: each moves the land by half of what it travels, and their distance zooms
       const other = [...pointers.entries()].find(([id]) => id !== e.pointerId)![1];

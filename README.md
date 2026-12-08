@@ -140,7 +140,7 @@ To keep an existing archive and its pins, leave `world` unset for feeds joining 
 
 ### The land in three dimensions
 
-*3D*, beside the layers, shows the land around the middle of the map as columns you can turn: drag to turn and tilt, shift-drag (or two fingers) to move, scroll or pinch to zoom. It is drawn from the same tiles as the flat map and follows them as they change, with the subjects and other players standing on it. `?view=3d` opens the map on it.
+*3D*, beside the layers, shows the land around the middle of the map as columns you can turn: with a finger, drag to turn and tilt the land, two fingers to move it, pinch to zoom; with a mouse, drag to look around (the view goes the way the mouse goes, as in the game), shift-drag to move, scroll to zoom. It is drawn from the same tiles as the flat map and follows them as they change, with the subjects and other players standing on it. `?view=3d` opens the map on it.
 
 With a keyboard it flies the way the game's spectator mode does: click the land to take the mouse and look around (Esc gives it back), W A S D to fly along the ground in the direction faced, Space up, Shift down, W twice to go faster, and the wheel for the speed while flying. Ctrl is the sprint key too, but only in full screen: in a browser tab Ctrl+W closes the tab and no page can prevent that. The keys are shown once, until the first is used. On the flat map W A S D and the arrow keys move it and + and - zoom.
 
