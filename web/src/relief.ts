@@ -26,8 +26,12 @@ export interface Region {
   n: number;
   /** Per column, as the map's tiles hold it: block, height bits, depth, biome under light. */
   cells: Uint16Array;
-  /** Per column, the y of the top block when the project is done; `NO_TARGET` where it has no say. */
+  /** Per column, four numbers: the y of the ground's top block when the project is done (`NO_TARGET` where it has
+   * no say), the y of the top of whatever stands on it by then (a tree, a boulder, water), an index into the
+   * design's colours for that top (-1: the colour the land has now), and a spare. */
   target: Int16Array;
+  /** The design's colours, RGBA, at most 256. */
+  colours: Uint8Array;
 }
 export const NO_TARGET = -32768;
 const FOV = (40 * Math.PI) / 180;
@@ -90,7 +94,7 @@ precision highp isampler2D;
 uniform usampler2D uCells;
 uniform isampler2D uTarget;
 uniform int uN;
-uniform int uMode;   // 0 as it is, 1 what is left (the ground cut down to the target), 2 the target
+uniform int uMode;   // 0 as it is, 1 what is left (the design, with what stands above its ground see-through), 2 the design
 uniform int uGhost;  // the second pass of mode 1: what stands above the target, see-through
 uniform mat4 uView;
 uniform vec3 uOrigin; // the region's corner, relative to the point looked at
@@ -98,16 +102,15 @@ flat out uvec4 vCell;
 flat out vec3 vNormal;
 flat out int vTarget;
 flat out int vTop;
+flat out int vPaint;   // the design's colour for this column, or -1
+flat out int vDesign;  // 1 where this pass draws the design, not the land as it is
 out float vY;
 
 bool inside(ivec2 p) { return p.x >= 0 && p.y >= 0 && p.x < uN && p.y < uN; }
 int top(uvec4 c) { return int(c.g) - (c.g > 32767u ? 65536 : 0); }
 /** The y of a column's top block as this pass draws it. */
-int shown(uvec4 c, int t) {
-  int h = top(c);
-  if (t == ${NO_TARGET} || uGhost == 1 || uMode == 0) return h;
-  return uMode == 1 ? min(h, t) : t;
-}
+bool designed(ivec4 t) { return t.r != ${NO_TARGET} && uGhost == 0 && uMode != 0; }
+int shown(uvec4 c, ivec4 t) { return designed(t) ? t.g : top(c); }
 void main() {
   ivec2 p = ivec2(gl_InstanceID % uN, gl_InstanceID / uN);
   int k = gl_VertexID % 6;
@@ -115,7 +118,7 @@ void main() {
   vec2 c = vec2(float(corner & 1), float(corner >> 1));
   int face = gl_VertexID / 6;
   uvec4 cell = texelFetch(uCells, p, 0);
-  int target = texelFetch(uTarget, p, 0).r;
+  ivec4 target = texelFetch(uTarget, p, 0);
   gl_Position = vec4(0.0, 0.0, 2.0, 1.0); // outside the view: nothing drawn
   if (cell.r == 65535u) return;
   float h = float(shown(cell, target)) + 1.0;
@@ -128,7 +131,7 @@ void main() {
     if (!inside(q)) return;
     uvec4 other = texelFetch(uCells, q, 0);
     if (other.r == 65535u) return;
-    int otherTarget = texelFetch(uTarget, q, 0).r;
+    ivec4 otherTarget = texelFetch(uTarget, q, 0);
     float hn = float(shown(other, otherTarget)) + 1.0;
     if (hn == h) return;
     float y = mix(min(h, hn), max(h, hn), c.y);
@@ -140,7 +143,9 @@ void main() {
   }
   vCell = cell;
   vNormal = normal;
-  vTarget = target;
+  vTarget = target.r;
+  vPaint = target.b;
+  vDesign = designed(target) ? 1 : 0;
   vTop = top(cell);
   vY = pos.y;
   gl_Position = uView * vec4(pos + uOrigin, 1.0);
@@ -151,6 +156,7 @@ precision highp float;
 precision highp int;
 uniform sampler2D uPalette;
 uniform sampler2D uBiomes;
+uniform sampler2D uColours;
 uniform int uMode;
 uniform int uGhost;
 uniform vec3 uHot;   // ground that is still to be cut
@@ -159,6 +165,8 @@ flat in uvec4 vCell;
 flat in vec3 vNormal;
 flat in int vTarget;
 flat in int vTop;
+flat in int vPaint;
+flat in int vDesign;
 in float vY;
 out vec4 o;
 void main() {
@@ -174,17 +182,21 @@ void main() {
   if (tint == 2) c *= texelFetch(uBiomes, ivec2(biome, 1), 0).rgb * 1.3;
   if (tint == 1 || tint == 2) c = mix(vec3(dot(c, vec3(0.3, 0.59, 0.11))), c, 0.82);
   bool wall = vNormal.y < 0.5;
-  if (depth > 0.0 && !wall) {
+  bool painted = vDesign == 1 && vPaint >= 0;
+  if (painted) {
+    c = texelFetch(uColours, ivec2(vPaint, 0), 0).rgb;
+  } else if (depth > 0.0 && !wall) {
     vec3 water = vec3(0.247, 0.463, 0.894) * texelFetch(uBiomes, ivec2(biome, 2), 0).rgb * 1.9;
     c = mix(mix(c, water, 0.62), water * 0.52, (1.0 - exp(-depth * 0.16)) * 0.9);
   }
-  // under the top block a column is earth and stone, whatever grows on it
-  if (wall) c = mix(c, vec3(0.42, 0.38, 0.34), 0.6);
+  // Under the top block a column is earth and stone, whatever grows on it. What the design
+  // stands on the ground (a tree, a boulder) is itself all the way down to the ground.
+  if (wall && !(painted && above > 0.001)) c = mix(c, vec3(0.42, 0.38, 0.34), 0.6);
   // the sun stands in the north-west, as on the flat map
   float light = wall ? (abs(vNormal.x) > 0.5 ? (vNormal.x < 0.0 ? 0.86 : 0.62) : (vNormal.z < 0.0 ? 0.78 : 0.54)) : 1.0;
   c *= light;
   float alpha = 1.0;
-  if (planned && uMode != 2) {
+  if (planned && vDesign == 0) {
     if (above > 0.001) c = mix(c, uHot * light, 0.38 + 0.34 * clamp(above / 14.0, 0.0, 1.0));
     else if (!wall && vTop < vTarget) c = mix(c, uCool, 0.45);
   }
@@ -217,6 +229,7 @@ export class Relief {
   private target: WebGLTexture;
   private palette: WebGLTexture;
   private biomes: WebGLTexture;
+  private colours: WebGLTexture;
   private n = 0;
   mode: ReliefMode = "now";
   /** The colours of ground to cut and ground to put back, and of the sky behind it all. */
@@ -229,7 +242,7 @@ export class Relief {
     if (!gl) throw new Error("This browser has no WebGL 2.");
     this.gl = gl;
     this.program = compile(gl, VS, FS);
-    [this.cells, this.target, this.palette, this.biomes] = [this.texture(0), this.texture(1), this.texture(2), this.texture(3)];
+    [this.cells, this.target, this.palette, this.biomes, this.colours] = [this.texture(0), this.texture(1), this.texture(2), this.texture(3), this.texture(4)];
     gl.bindVertexArray(gl.createVertexArray());
   }
   private texture(unit: number): WebGLTexture {
@@ -262,7 +275,11 @@ export class Relief {
     gl.activeTexture(gl.TEXTURE0);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16UI, region.n, region.n, 0, gl.RGBA_INTEGER, gl.UNSIGNED_SHORT, region.cells);
     gl.activeTexture(gl.TEXTURE1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16I, region.n, region.n, 0, gl.RED_INTEGER, gl.SHORT, region.target);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16I, region.n, region.n, 0, gl.RGBA_INTEGER, gl.SHORT, region.target);
+    const colours = new Uint8Array(256 * 4);
+    colours.set(region.colours.subarray(0, colours.length));
+    gl.activeTexture(gl.TEXTURE4);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, colours);
   }
   /** Draw the uploaded region. `origin` is its corner relative to the point looked at (x, y, z). */
   draw(orbit: Orbit, size: Size, dpr: number, origin: [number, number, number]): Float32Array {
@@ -284,6 +301,7 @@ export class Relief {
     gl.uniform1i(this.u("uTarget"), 1);
     gl.uniform1i(this.u("uPalette"), 2);
     gl.uniform1i(this.u("uBiomes"), 3);
+    gl.uniform1i(this.u("uColours"), 4);
     gl.uniform1i(this.u("uN"), this.n);
     gl.uniform1i(this.u("uMode"), this.mode === "now" ? 0 : this.mode === "left" ? 1 : 2);
     gl.uniformMatrix4fv(this.u("uView"), false, view);

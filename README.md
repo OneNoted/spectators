@@ -148,7 +148,7 @@ With a project that has a target `surface` (below), three ways of looking at it 
 
 - **Now**: the land as it is. Ground above the target is tinted, the more the higher it stands; ground that has to be filled is tinted in the key colour.
 - **To cut**: the ground as the project will leave it, with what still stands above it see-through.
-- **Target**: the finished land.
+- **Target**: the finished land, in the design's own colours and with what it stands on the ground, if the project supplies a design.
 
 It is a height map, not the world: one top block and one height per column. So there are no caves, overhangs, trees with air under them or builds with rooms, and the side of a cliff is one earth colour whatever it is made of. It shows a square of 320 columns (192 on a narrow screen) around the point looked at.
 
@@ -189,7 +189,13 @@ Every field is optional:
     }
   ],
   "areas": [{ "dimension": "minecraft:overworld", "box": [-64, -32, -49, -17], "done": 0.6, "label": "west" }],
-  "surface": { "dimension": "minecraft:overworld", "x0": -64, "z0": -32, "rows": [[70, 70, null], [70, 69, 69]] }
+  "surface": {
+    "dimension": "minecraft:overworld", "x0": -64, "z0": -32,
+    "rows": [[70, 70, null], [70, 69, 69]],
+    "tops": [[null, 75, null], [null, null, null]],
+    "cover": [[0, 1, null], [0, 0, 2]],
+    "colours": ["#62a336", "#4a8f28", "#3f6fd8"]
+  }
 }
 ```
 
@@ -199,7 +205,7 @@ Every field is optional:
 - A subject's `name` is the feed's name: pressing its line shows it on the map.
 - An area's `box` is `[x0, z0, x1, z1]` in blocks, both corners included, and `done` is a share from 0 to 1. What is left is shaded, the more the darker. `world` and `dimension` say where it is; without them it is drawn in every one.
 
-- A `surface` is where the work is heading: the y of the top block of each column when it is done, as rows going south from `z0`, each going east from `x0`, with `null` where the project has no say. The [3D view](#the-land-in-three-dimensions) draws the land against it. Its rows are sent to a page once, not with every change of the file.
+- A `surface` is where the work is heading: the y of the top block of each column when it is done, as rows going south from `z0`, each going east from `x0`, with `null` where the project has no say. The [3D view](#the-land-in-three-dimensions) draws the land against it. A surface may also say what the finished work looks like: `colours` (up to 256, as `#rrggbb`), `cover` (per column, which colour its top is; `null` keeps the colour the land has now) and `tops` (per column, the y of the top of whatever stands on the ground by then, a tree's crown, a boulder, a pond's surface; `null` where that is the ground). With a design, *Target* and *To cut* in the 3D view draw it instead of today's land cut to height, and *Project design* in the layers lays it over the flat map. Its rows are sent to a page once, not with every change of the file.
 - A file that isn't a JSON object, or is larger than 4 MiB, is ignored.
 
 Anyone who can open the map can read the file, so put nothing in it that they shouldn't see.

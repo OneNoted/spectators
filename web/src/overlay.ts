@@ -163,6 +163,8 @@ export interface Scene {
   below: (e: Entity) => number;
   /** Where a project's work is, and how much of each box is done. */
   areas: Area[];
+  /** A project's design from above, a pixel a column from (x0, z0), or nothing to draw. */
+  design: { image: CanvasImageSource & { width: number; height: number }; x0: number; z0: number } | null;
   /** Containers a subject has looked into, and how many of what is being searched for each holds. */
   containers: Stored[];
   holding: Map<Stored, number> | null;
@@ -234,7 +236,11 @@ export class Overlay {
       const [px, py] = toScreen(s.camera, s.size, p.x, p.z);
       return [px - 16, py - 16, px + 16, py + 16];
     });
-    this.areas(s);
+    if (s.design) {
+      const [px, py] = toScreen(s.camera, s.size, s.design.x0, s.design.z0);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(s.design.image, px, py, s.design.image.width * s.camera.scale, s.design.image.height * s.camera.scale);
+    } else this.areas(s); // how much is left is shaded over the land as it is, not over the design
     if (s.chunkGrid) this.chunkGrid(s);
     if (s.grid) this.cells(s, s.grid);
     if (s.hover && s.camera.scale >= 6) this.block(s, s.hover);
