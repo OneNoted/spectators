@@ -617,7 +617,7 @@ async fn events(State(a): State<App>) -> impl IntoResponse {
 const STATUS_LIMIT: u64 = 4 << 20;
 /// The most an activity file may hold: it is sent to every viewer about once a second.
 const ACTIVITY_LIMIT: usize = 256 << 10;
-const ACTIVITY_STALE: Duration = Duration::from_secs(60);
+const ACTIVITY_STALE: Duration = Duration::from_secs(5);
 /// What the site's status file (`[map] status`) says, and when it was written. `None` while
 /// there is no file, or while it isn't a JSON object of a sensible size: a writer may be halfway.
 async fn read_status(path: &std::path::Path) -> Option<(std::time::SystemTime, Value)> {
@@ -644,7 +644,7 @@ async fn status(State(a): State<App>) -> Reply<Json<Value>> {
 /// What the subjects are doing right now (`[map] activity`), as the site last wrote it.
 async fn activity(State(a): State<App>) -> Reply<Json<Value>> {
     let path = a.map.cfg.activity.as_ref().ok_or_else(missing)?;
-    // a file nobody has rewritten for a minute says what they were doing, not what they are
+    // a file nobody has rewritten for a few seconds says what they were doing, not what they are
     let fresh = |written: &std::time::SystemTime| written.elapsed().is_ok_and(|age| age < ACTIVITY_STALE);
     Ok(Json(read_status(path).await.filter(|(written, v)| fresh(written) && v.to_string().len() <= ACTIVITY_LIMIT).ok_or_else(missing)?.1))
 }
@@ -828,9 +828,18 @@ pub async fn serve(listener: tokio::net::TcpListener, map: Arc<Map>, hub: Arc<Hu
                     send(&map.events, "status", lean(value));
                 }
             }
-            // what the subjects are doing, when the site rewrote it (twice a second at most)
-            if let Some(path) = map.cfg.activity.as_ref().filter(|_| ticks.is_multiple_of(5) && map.events.receiver_count() > 0) {
-                if let Some((written, value)) = read_status(path).await.filter(|(written, _)| acted != Some(*written)) {
+            // looked at every tick: a route is only true for a moment. Read only when it was rewritten.
+            let rewritten = match map.cfg.activity.as_ref().filter(|_| map.events.receiver_count() > 0) {
+                Some(path) => tokio::fs::metadata(path)
+                    .await
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .filter(|written| acted != Some(*written))
+                    .map(|_| path),
+                None => None,
+            };
+            if let Some(path) = rewritten {
+                if let Some((written, value)) = read_status(path).await {
                     acted = Some(written);
                     let text = value.to_string();
                     if text.len() <= ACTIVITY_LIMIT {

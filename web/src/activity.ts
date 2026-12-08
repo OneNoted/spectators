@@ -60,9 +60,32 @@ export interface Stroke {
   ring?: boolean;
 }
 
+/** How far from its route a subject may stand before the route is taken for one it no longer follows. */
+export const OFF_ROUTE = 6;
+/** How many cells past the one the file names are searched for the subject. */
+const LOOK_AHEAD = 80;
+/** Which cell of its route a subject standing at `here` is on, or -1 when it is on none of them:
+ * the file is a moment old and the subject has moved since, so where it stands decides, not `at`. */
+export function onRoute(d: Doing, here: [number, number, number]): number {
+  const route = d.route ?? [];
+  const from = Math.max(0, Math.min(route.length - 1, d.at ?? 0));
+  let best = -1;
+  let least = OFF_ROUTE;
+  // from a few cells back: the cell the file names may be ahead of the subject as well as behind it
+  for (let i = Math.max(0, from - 8); i < Math.min(route.length, from + LOOK_AHEAD); i++) {
+    const [x, y, z] = route[i]!;
+    const far = Math.hypot(x + 0.5 - here[0], (y - here[1]) / 2, z + 0.5 - here[2]);
+    // the later of two cells as near: a route that doubles back is followed forward
+    if (far <= least) [best, least] = [i, far];
+  }
+  return best;
+}
+
 /** One subject's route, target, area and trail as lines. `place` puts a world point on the screen,
- * or says it can't be (behind the eye). Runs of the same kind of step are one line. */
-export function strokes(d: Doing, place: (x: number, y: number, z: number) => [number, number] | null, ground: (x: number, z: number) => number): Stroke[] {
+ * or says it can't be (behind the eye). Runs of the same kind of step are one line. `here` is where
+ * the subject is shown right now: the route is drawn from there on and the trail up to there, so
+ * neither says anything the marker doesn't. Without it the file's own word is taken. */
+export function strokes(d: Doing, place: (x: number, y: number, z: number) => [number, number] | null, ground: (x: number, z: number) => number, here?: [number, number, number] | null): Stroke[] {
   const out: Stroke[] = [];
   const line = (cells: [number, number, number][], rest: Omit<Stroke, "points">): void => {
     let points: [number, number][] = [];
@@ -93,15 +116,21 @@ export function strokes(d: Doing, place: (x: number, y: number, z: number) => [n
     line(edge.map(([x, , z]) => [x, ground(x, z) + 1.1, z]), { colour: "subject", width: 1.5, alpha: 0.9, dash: [6, 4], fill: 0.07 });
   }
   const mid = ([x, y, z]: [number, number, number, ...unknown[]]): [number, number, number] => [x + 0.5, y + 0.2, z + 0.5];
-  if (d.trail?.length) line(d.trail.map((p) => [p[0], p[1] + 0.2, p[2]]), { colour: "paper", width: 2, alpha: 0.4 });
-  const route = d.route ?? [];
-  const from = Math.max(0, Math.min(route.length - 1, d.at ?? 0));
+  const feet = here ? ([here[0], here[1] + 0.2, here[2]] as [number, number, number]) : null;
+  if (d.trail?.length) line([...d.trail.map((p): [number, number, number] => [p[0], p[1] + 0.2, p[2]]), ...(feet ? [feet] : [])], { colour: "paper", width: 2, alpha: 0.4 });
+  const cell = here ? onRoute(d, here) : Math.max(0, Math.min((d.route?.length ?? 0) - 1, d.at ?? 0));
+  // off its route, it follows another by now: nothing is better than the old one
+  const route = cell < 0 ? [] : (d.route ?? []);
+  const from = Math.max(0, cell);
   // what is still ahead, a line per run of steps of one kind; each run starts where the last ended
   for (let i = from; i < route.length - 1; ) {
     const kind = route[i + 1]![3] ?? "walk";
     let j = i + 1;
     while (j < route.length - 1 && (route[j + 1]![3] ?? "walk") === kind) j++;
-    line(route.slice(i, j + 1).map(mid), { colour: STEP_COLOUR[kind] ?? "paper", width: 3, alpha: 0.95 });
+    const run = route.slice(i, j + 1).map(mid);
+    // the first run starts at the subject itself, not at the middle of the cell it is in
+    if (i === from && feet) run[0] = feet;
+    line(run, { colour: STEP_COLOUR[kind] ?? "paper", width: 3, alpha: 0.95 });
     i = j;
   }
   // only a target that was named: a route may be planned a stretch at a time, and its end is then not where it is going

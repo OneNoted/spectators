@@ -142,6 +142,10 @@ To keep an existing archive and its pins, leave `world` unset for feeds joining 
 
 *3D*, beside the layers, shows the land around the middle of the map as columns you can turn: drag to turn and tilt, shift-drag (or two fingers) to move, scroll or pinch to zoom. It is drawn from the same tiles as the flat map and follows them as they change, with the subjects and other players standing on it. `?view=3d` opens the map on it.
 
+With a keyboard it flies the way the game's spectator mode does: click the land to take the mouse and look around (Esc gives it back), W A S D to fly along the ground in the direction faced, Space up, Shift down, W twice to go faster, and the wheel for the speed while flying. Ctrl is the sprint key too, but only in full screen: in a browser tab Ctrl+W closes the tab and no page can prevent that. The keys are shown once, until the first is used. On the flat map W A S D and the arrow keys move it and + and - zoom.
+
+Browser extensions that steer pages with single letters (Vimium and the like) keep such keys from a page unless a text field has the keyboard, so while the map is steered with a mouse an unseen one has.
+
 The buttons at the top left choose whom the view follows: it then stays behind and above that subject and turns as they turn, with the other players as heads and the creatures around as dots. Dragging still turns the eye around them; moving the view lets go.
 
 With a project that has a target `surface` (below), three ways of looking at it are offered:
@@ -212,7 +216,7 @@ Anyone who can open the map can read the file, so put nothing in it that they sh
 
 ### What the subjects are doing
 
-A second file, named in `[map] activity`, says what each subject is doing right now. It is meant to be rewritten often, about once a second, by whatever drives the subjects; the map tells every open page within half a second of a change. Write it the same way: to a temporary name, then rename.
+A second file, named in `[map] activity`, says what each subject is doing right now. It is meant to be rewritten every second, changed or not, by whatever drives the subjects; the map tells every open page within a tenth of a second. Write it the same way: to a temporary name, then rename.
 
 ```json
 {
@@ -239,12 +243,12 @@ A second file, named in `[map] activity`, says what each subject is doing right 
 Every field but `name` is optional, and `name` is the feed's name.
 
 - `state` is a word or two, shown as a chip on the subject's card and in the *Project* tab. `tone` colours it: `work`, `move`, `wait`, `danger` or `idle`. `reason` is the line under it: what it is waiting for, where it is going.
-- `route` is the cells of the path it follows, in order, each with how the step there is taken: `walk`, `jump`, `drop`, `dig`, `place`, `swim` or `climb`. `at` is the cell it is on. The map draws what is still ahead as a line, coloured by the kind of step, so a route that digs or climbs where it could walk shows at a glance.
+- `route` is the cells of the path it follows, in order, each with how the step there is taken: `walk`, `jump`, `drop`, `dig`, `place`, `swim` or `climb`. `at` is the cell it is on. The file is always a moment old, so the map doesn't take `at` at its word: the line starts at the subject's own marker and runs on from the cell nearest to it, and a subject more than six blocks from every cell has left that route, which is then not drawn. The map draws what is still ahead as a line, coloured by the kind of step, so a route that digs or climbs where it could walk shows at a glance.
 - `target` is where it is heading, drawn as a ring. Leave it out while that isn't known: a route planned a stretch at a time doesn't end where the trip does.
 - `area` is the box it works in, `[x0, z0, x1, z1]`, both corners included, drawn as a dashed outline.
-- `trail` is where it has just been, oldest first, drawn as a faint line.
+- `trail` is where it has just been, oldest first, drawn as a faint line that ends at its marker.
 - `recent` is the last things it did, newest first, each with how long it took; `"ok": false` marks one that failed. Six are shown.
-- A file that isn't a JSON object, or is larger than 256 KiB, is ignored. One that hasn't been rewritten for a minute is taken as stale and its lines leave the map, so rewrite it every few seconds even when nothing changed.
+- A file that isn't a JSON object, or is larger than 256 KiB, is ignored. One that hasn't been rewritten for five seconds is stale: it is no longer served, and a page that hasn't heard for four takes everything it said off the map. What is shown is what is true now, or nothing.
 
 The flat map and the [3D view](#the-land-in-three-dimensions) both draw it, and *Routes and work areas* in the layers turns the lines off. `GET /api/activity` returns the file as it is, and the event stream sends it as `activity` whenever it changes, for anything else that wants to draw it. As with the project's file, anyone who can open the map can read it.
 

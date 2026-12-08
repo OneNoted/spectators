@@ -43,7 +43,7 @@
 
     <main id="stage">
       <div id="view">
-        <div id="map" tabindex="0" aria-label="World map. Drag to move, scroll to zoom, right-click to add a pin.">
+        <div id="map" tabindex="0" aria-label="World map. Drag or W A S D to move, scroll or plus and minus to zoom, right-click to add a pin.">
           <canvas id="terrain"></canvas>
           <canvas id="relief" hidden></canvas>
           <canvas id="overlay"></canvas>
@@ -56,7 +56,7 @@
 
         <div id="view-mode" class="seg float" role="radiogroup" aria-label="How the land is shown">
           <label><input type="radio" name="view" value="map" checked />Map</label>
-          <label title="The land in three dimensions: drag to turn it, shift-drag or two fingers to move"><input type="radio" name="view" value="relief" />3D</label>
+          <label title="The land in three dimensions: click to look around and fly with W A S D, or drag to turn it"><input type="radio" name="view" value="relief" />3D</label>
         </div>
         <div id="relief-mode" class="seg float" role="radiogroup" aria-label="What to show of the project" hidden>
           <label title="The land as it is; what stands above the project's target is tinted"><input type="radio" name="relief" value="now" checked />Now</label>
@@ -64,6 +64,8 @@
           <label title="The land as the project leaves it"><input type="radio" name="relief" value="target" />Target</label>
         </div>
         <div id="relief-follow" class="seg float" role="group" aria-label="Whom the view follows" hidden></div>
+        <p id="fly-speed" class="float numeric" role="status" hidden></p>
+        <p id="fly-hint" class="float" hidden><span><kbd>Click</kbd> look around</span><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> fly</span><span><kbd>Space</kbd> up</span><span><kbd>Shift</kbd> down</span><span><kbd>W</kbd><kbd>W</kbd> faster</span><span><kbd>Wheel</kbd> speed</span><span><kbd>Esc</kbd> let go</span></p>
         <button id="layers-toggle" type="button" class="button float" aria-expanded="false" aria-controls="layers" title="Choose what the map shows">
           <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 2 14 5 8 8 2 5zM2.600 8 8 10.800 13.400 8M2.600 11 8 13.800 13.400 11" /></svg>
           <span>Layers</span>

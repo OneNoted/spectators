@@ -471,12 +471,60 @@ body.embed #relief-follow {
 body.relief #map {
   cursor: move;
 }
+#fly-hint {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--gutter) + 2.5rem);
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2) var(--space-4);
+  max-width: calc(100% - 2 * var(--gutter));
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-3);
+  background: var(--bg-raised);
+  color: var(--text-muted);
+  font-size: var(--type-small);
+  pointer-events: none;
+}
+#fly-hint[hidden] {
+  display: none;
+}
+#fly-speed {
+  position: absolute;
+  left: 50%;
+  top: calc(var(--gutter) + 3.5rem);
+  transform: translateX(-50%);
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-pill);
+  background: var(--bg-raised);
+  font-size: var(--type-small);
+  pointer-events: none;
+}
+#fly-hint span {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  white-space: nowrap;
+}
+#fly-hint kbd {
+  min-width: 1.5em;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text);
+  font: inherit;
+  text-align: center;
+}
 body.relief #readout > :not(#bar),
 body.relief #bar {
   visibility: hidden;
 }
 body.relief #readout::before {
-  content: "Drag to turn. Shift-drag or two fingers to move. Scroll or pinch to zoom.";
+  content: "Click to look around, W A S D to fly. Or drag to turn, shift-drag to move, scroll to zoom.";
   position: absolute;
   color: var(--text-muted);
   white-space: nowrap;
