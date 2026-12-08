@@ -78,7 +78,7 @@ function figures(list: Figure[] | undefined): HTMLElement | null {
 /** The bar and its two ends: how much is done, and of how much. */
 export function meter(p: NonNullable<Status["progress"]>, s: number): HTMLElement {
   const unit = p.unit ? ` ${p.unit}` : "";
-  const bar = el("div", { className: "meter", role: "progressbar", ariaValueMin: "0", ariaValueMax: "100", ariaValueNow: String(Math.floor(s * 100)) });
+  const bar = el("div", { className: "bar", role: "progressbar", ariaValueMin: "0", ariaValueMax: "100", ariaValueNow: String(Math.floor(s * 100)) });
   bar.style.setProperty("--share", `${(s * 100).toFixed(2)}%`);
   return el("div", { className: "progress" }, [
     el("p", { className: "amount" }, [el("strong", { className: "numeric", textContent: percent(s) }), el("span", { className: "small muted numeric", textContent: `${whole(p.done)} of ${whole(p.total)}${unit}` })]),

@@ -401,8 +401,8 @@ button.tag[aria-pressed="false"] {
   cursor: pointer;
 }
 
-/* ---- meter: how far along something is; set --share to a percentage */
-.meter {
+/* ---- bar: how far along something is; set --share to a percentage */
+.bar {
   display: block;
   height: 0.375rem;
   border-radius: var(--radius-pill);

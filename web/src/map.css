@@ -129,7 +129,7 @@ body.side-closed #side {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-#headline .meter {
+#headline .bar {
   grid-column: 1 / -1;
 }
 #panel .progress,
@@ -186,10 +186,10 @@ body.side-closed #side {
   padding-top: var(--space-3);
   border-top: 1px solid var(--line);
 }
-.subject-status > * {
+#panel .subject-status > * {
   margin: var(--space-2) 0 0;
 }
-.subject-status .who-line {
+#panel .subject-status .who-line {
   display: flex;
   gap: var(--space-2);
   align-items: baseline;

@@ -369,7 +369,7 @@ function showStatus(next: Status | null): void {
   $("opt-project-row").hidden = !status?.areas?.length;
   headline.hidden = !status || s === null || embedded;
   if (status && s !== null) {
-    const bar = el("span", { className: "meter" });
+    const bar = el("span", { className: "bar" });
     bar.style.setProperty("--share", `${(s * 100).toFixed(2)}%`);
     headline.replaceChildren(el("span", { className: "what", textContent: status.title ?? "Project" }), el("span", { className: "numeric", textContent: percent(s) }), bar);
   }
