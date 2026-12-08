@@ -348,6 +348,9 @@ button.tag[aria-pressed="false"] {
   white-space: nowrap;
   cursor: pointer;
 }
+.seg > a {
+  text-decoration: none;
+}
 .seg > *:hover {
   color: var(--text);
 }

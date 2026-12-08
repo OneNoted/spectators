@@ -485,6 +485,25 @@ function drawRelief(t: number, dpr: number): void {
     }, 300);
   }
 }
+/** A site with a viewer of its own has the world in real blocks: that is its 3D, opened where the
+ * map is looking, with a camera that needs nobody to follow. The land as columns is then the
+ * project's view, there when a project says where the land is heading. */
+function realView(): void {
+  const real = $<HTMLAnchorElement>("view-real");
+  const has = !!info?.viewer && !embedded;
+  real.hidden = !has;
+  if (!real.getAttribute("href")) real.href = "view/";
+  $("view-relief").hidden = has && !surface && !view3d;
+  $("view-relief").querySelector("span")!.textContent = has ? "Project" : "3D";
+  if (!has) return;
+  $("view-relief").title = "The project in three dimensions: the land now, what is still to cut, and where it is heading";
+  real.onclick = () => {
+    if (!world) return;
+    // from above the middle of the map, looking north and down at it
+    const ground = heightAt(camera.x, camera.z) ?? 64;
+    real.href = `view/?world=${encodeURIComponent(world.id)}&dimension=${encodeURIComponent(dim)}&at=${Math.round(camera.x)},${Math.round(ground + 28)},${Math.round(camera.z + 24)},180,35`;
+  };
+}
 /** Switch between the flat map and the land in three dimensions. */
 function setView3d(on: boolean): void {
   if (on && !relief) {
@@ -809,6 +828,7 @@ function showStatus(next: Status | null): void {
     });
   }
   $("relief-mode").hidden = !view3d || !surface;
+  realView();
   if (tab === "project") renderPanel();
   invalidate();
 }
@@ -1573,6 +1593,7 @@ async function start(): Promise<void> {
   try {
     info = await api.info();
     showArchiveHealth(info.archive);
+    realView();
     if (info.status) void api.status().then(showStatus, () => {});
     if (info.activity) void api.activity().then(showActivity, () => showActivity(null));
   } catch (e) {

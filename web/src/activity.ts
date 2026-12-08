@@ -81,6 +81,13 @@ export function onRoute(d: Doing, here: [number, number, number]): number {
   return best;
 }
 
+/** Whether a subject standing at `here` is away from the area it works in (by more than a step or two). */
+export function away(d: Doing, here: [number, number, number]): boolean {
+  if (d.area?.length !== 4) return false;
+  const [x0, z0, x1, z1] = [Math.min(d.area[0], d.area[2]), Math.min(d.area[1], d.area[3]), Math.max(d.area[0], d.area[2]) + 1, Math.max(d.area[1], d.area[3]) + 1];
+  return Math.max(x0 - here[0], here[0] - x1, z0 - here[2], here[2] - z1) > 2;
+}
+
 /** One subject's route, target, area and trail as lines. `place` puts a world point on the screen,
  * or says it can't be (behind the eye). Runs of the same kind of step are one line. `here` is where
  * the subject is shown right now: the route is drawn from there on and the trail up to there, so
@@ -113,7 +120,9 @@ export function strokes(d: Doing, place: (x: number, y: number, z: number) => [n
     walk(x1, z1, x0, z1);
     walk(x0, z1, x0, z0);
     edge.push([x0, 0, z0]);
-    line(edge.map(([x, , z]) => [x, ground(x, z) + 1.1, z]), { colour: "subject", width: 1.5, alpha: 0.9, dash: [6, 4], fill: 0.07 });
+    // its work, but not where it is right now: the box is still shown, fainter and empty
+    const gone = !!here && away(d, here);
+    line(edge.map(([x, , z]) => [x, ground(x, z) + 1.1, z]), gone ? { colour: "subject", width: 1.5, alpha: 0.4, dash: [2, 7] } : { colour: "subject", width: 1.5, alpha: 0.9, dash: [6, 4], fill: 0.07 });
   }
   const mid = ([x, y, z]: [number, number, number, ...unknown[]]): [number, number, number] => [x + 0.5, y + 0.2, z + 0.5];
   const feet = here ? ([here[0], here[1] + 0.2, here[2]] as [number, number, number]) : null;
