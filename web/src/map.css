@@ -251,6 +251,37 @@ img.item {
   font-weight: var(--weight-medium);
   text-shadow: 0 0 2px var(--bg), 0 0 2px var(--bg);
 }
+#panel .breakdown {
+  margin: var(--space-3) var(--space-4);
+}
+.breakdown summary {
+  cursor: pointer;
+}
+.breakdown ul {
+  display: grid;
+  gap: var(--space-3);
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.breakdown li {
+  display: grid;
+  gap: var(--space-1);
+}
+.breakdown .zone {
+  display: flex;
+  gap: var(--space-3);
+  align-items: baseline;
+  justify-content: space-between;
+}
+.breakdown .parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+.breakdown p {
+  margin: 0;
+}
 #panel .about {
   margin: var(--space-3) var(--space-4) 0;
 }
