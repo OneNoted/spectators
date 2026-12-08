@@ -247,6 +247,15 @@ export class Renderer {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32UI, 32, 32, 0, gl.RED_INTEGER, gl.UNSIGNED_INT, data.seen);
     return { tex, seen };
   };
+  /** One chunk of a tile changed: 256 texels of it, and when it was last seen. */
+  patch = (t: Loaded<GpuTile>, cx: number, cz: number): void => {
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, t.gpu.tex);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, cx * 16, cz * 16, 16, 16, gl.RGBA_INTEGER, gl.UNSIGNED_SHORT, t.data.chunkTexels(cx, cz));
+    gl.bindTexture(gl.TEXTURE_2D, t.gpu.seen);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, cx, cz, 1, 1, gl.RED_INTEGER, gl.UNSIGNED_INT, t.data.seen.subarray(cz * 32 + cx, cz * 32 + cx + 1));
+  };
   release = (t: GpuTile): void => {
     this.gl.deleteTexture(t.tex);
     this.gl.deleteTexture(t.seen);

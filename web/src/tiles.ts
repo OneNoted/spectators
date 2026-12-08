@@ -41,6 +41,36 @@ export class TileData {
     this.light = new Uint8Array(buf, (at += CELLS), CELLS);
     this.seen = new Uint32Array(buf, (at += CELLS), 1024);
   }
+  /** Take in one chunk as the server sends a change (`cells`: 256 columns of block, height, depth, biome and light, layer by layer). */
+  setChunk(cx: number, cz: number, cells: Uint8Array, seen: number): void {
+    this.seen[cz * 32 + cx] = seen;
+    if (cells.length !== 256 * 7) return;
+    const view = new DataView(cells.buffer, cells.byteOffset, cells.byteLength);
+    for (let z = 0; z < 16; z++) {
+      for (let x = 0; x < 16; x++) {
+        const [from, to] = [z * 16 + x, (cz * 16 + z) * TILE + cx * 16 + x];
+        this.block[to] = view.getUint16(from * 2, true);
+        this.height[to] = view.getInt16(512 + from * 2, true);
+        this.depth[to] = cells[1024 + from]!;
+        this.biome[to] = cells[1280 + from]!;
+        this.light[to] = cells[1536 + from]!;
+      }
+    }
+  }
+  /** The texels of one chunk, as `texels` lays them out. */
+  chunkTexels(cx: number, cz: number): Uint16Array {
+    const out = new Uint16Array(256 * 4);
+    for (let z = 0, o = 0; z < 16; z++) {
+      for (let x = 0; x < 16; x++, o += 4) {
+        const i = (cz * 16 + z) * TILE + cx * 16 + x;
+        out[o] = this.block[i]!;
+        out[o + 1] = this.height[i]! & 0xffff;
+        out[o + 2] = this.depth[i]!;
+        out[o + 3] = this.biome[i]! | (this.light[i]! << 8);
+      }
+    }
+    return out;
+  }
   /** One RGBA16UI texel per column: block, height bits, depth, and biome under light. */
   texels(): Uint16Array {
     const out = new Uint16Array(CELLS * 4);
@@ -107,7 +137,11 @@ export class TileStore<T> {
     private upload: (data: TileData) => T,
     private release: (gpu: T) => void,
     private changed: () => void,
+    /** A chunk of a loaded tile changed in place: bring what the GPU holds up to date. */
+    private repaint: (tile: Loaded<T>, cx: number, cz: number) => void = () => {},
   ) {}
+  /** Close-up tiles a change was told for while they weren't here to take it: fetched again at their next version. */
+  private missed = new Set<string>();
 
   private scope: [string, string] = ["", ""];
 
@@ -118,6 +152,7 @@ export class TileStore<T> {
     this.loading.clear();
     for (const t of this.tiles.values()) this.release(t.gpu);
     this.tiles.clear();
+    this.missed.clear();
     this.index.clear();
     this.maxLevel = 0;
     const { tiles } = await this.api.tiles(world, dim);
@@ -128,9 +163,33 @@ export class TileStore<T> {
     for (const [level, x, z, version] of refs) {
       // a listing fetched before a live update must not roll a tile back
       this.index.set(key(level, x, z), Math.max(version, this.index.get(key(level, x, z)) ?? 0));
+      // A close-up tile that took every change as it was told already is that version.
+      const held = level === 0 ? this.tiles.get(key(0, x, z)) : undefined;
+      if (held && !this.missed.has(key(0, x, z)) && !this.loading.has(key(0, x, z))) held.version = Math.max(held.version, version);
       this.maxLevel = Math.max(this.maxLevel, level);
     }
     this.changed();
+  }
+  /** A chunk changed (`cells`), or was only seen again: change the tile that holds it, if it is here. */
+  patch(x: number, z: number, seen: number, cells: Uint8Array | null): void {
+    const k = key(0, x >> 5, z >> 5);
+    const tile = this.tiles.get(k);
+    if (!tile || this.loading.has(k)) {
+      this.missed.add(k);
+      return;
+    }
+    const [cx, cz] = [x & 31, z & 31];
+    tile.data.setChunk(cx, cz, cells ?? new Uint8Array(0), seen);
+    this.repaint(tile, cx, cz);
+    this.changed();
+  }
+  /** Changes may have been missed (the stream fell behind or was cut): no tile is trusted to be its next version. */
+  distrust(): void {
+    for (const k of this.tiles.keys()) this.missed.add(k);
+  }
+  /** A close-up tile that is loaded, for reading many columns of it at once. */
+  closeUp(tx: number, tz: number): Loaded<T> | undefined {
+    return this.tiles.get(key(0, tx, tz));
   }
   get count(): number {
     return this.index.size;
@@ -193,6 +252,7 @@ export class TileStore<T> {
     if (version === undefined || this.loading.has(k)) return;
     const abort = new AbortController();
     this.loading.set(k, abort);
+    this.missed.delete(k); // what is told while it loads is missed again
     const [world, dim] = this.scope;
     this.api
       .tile(world, dim, [level, x, z, version], abort.signal)
