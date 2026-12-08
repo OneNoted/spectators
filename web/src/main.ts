@@ -7,7 +7,7 @@ import { Renderer, type GpuTile, type Layer } from "./gl";
 import { mobSkin } from "./mobs";
 import { glyphPath, headUrl, label, Overlay, restyle, sealColour, useHeads, type Hit } from "./overlay";
 import { percent, projectPanel, share, type Status, type Surface } from "./project";
-import { NO_TARGET, pan, project, Relief, type Orbit, type Region, type ReliefMode } from "./relief";
+import { behind, NO_TARGET, pan, project, Relief, towards, type Orbit, type Region, type ReliefMode } from "./relief";
 import { describeLight, TileStore, UNKNOWN } from "./tiles";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -234,6 +234,9 @@ let reliefDrawn = "";
 let reliefView: Float32Array | null = null;
 /** The height of the ground looked at: the point the eye turns around. */
 let lookY = 64;
+/** While following someone: how far the viewer has turned the eye from straight behind them. */
+let followTurn = 0;
+let followKey = "";
 
 /** A colour of the page's styles as the shader wants it. */
 function rgbOf(variable: string, fallback: [number, number, number]): [number, number, number] {
@@ -283,14 +286,57 @@ function buildRegion(n: number): Region {
     }
   }
   const centre = ((n / 2) * n + n / 2) * 4;
-  if (cells[centre] !== UNKNOWN) {
+  if (cells[centre] !== UNKNOWN && !following()) {
     const h = (cells[centre + 1]! << 16) >> 16;
     lookY += (h - lookY) * (region ? 0.25 : 1);
   }
   return { x0, z0, n, cells, target };
 }
+/** The subject the 3D view follows, if it does. */
+const following = (): Subject | null => (view3d && follow && subject?.live && subject.world === world?.id && subject.dimension === dim ? subject : null);
+/** Whom to follow: a button per subject here, and one to let go. */
+function renderFollow(): void {
+  const here = subjects.filter((s) => s.live && s.world === world?.id && s.dimension === dim);
+  const bar = $("relief-follow");
+  const now = following();
+  // only when who is here, or who is followed, changed: it is asked for with every drawing
+  const key = [view3d, now?.name, ...here.map((s) => s.name)].join("\t");
+  if (key === followKey) return;
+  followKey = key;
+  bar.hidden = !view3d || !here.length || embedded;
+  if (bar.hidden) return;
+  const button = (label: string, chosen: boolean, press: () => void): HTMLElement => {
+    const b = el("button", { type: "button", textContent: label });
+    b.setAttribute("aria-selected", String(chosen));
+    b.onclick = press;
+    return b;
+  };
+  bar.replaceChildren(
+    button("Free", !now, () => setFollow(false)),
+    ...here.map((s) =>
+      button(s.name, now?.name === s.name, () => {
+        subject = s;
+        followTurn = 0;
+        setFollow(true);
+      }),
+    ),
+  );
+}
 function drawRelief(t: number, dpr: number): void {
   if (!relief) return;
+  renderFollow();
+  // Following: the eye glides to behind them and turns as they turn, between the reports of where they are.
+  const whom = following();
+  if (whom) {
+    const want = behind(whom.yaw) + followTurn;
+    const [dx, dz, dy, turn] = [whom.x - camera.x, whom.z - camera.z, whom.y + 1 - lookY, towards(orbit.yaw, want, 1) - orbit.yaw];
+    const far = Math.hypot(dx, dz) > 96; // a teleport, or just chosen from far away: no glide across the world
+    const step = far ? 1 : 0.14;
+    camera = { ...camera, x: camera.x + dx * step, z: camera.z + dz * step };
+    lookY += dy * step;
+    orbit = { ...orbit, yaw: towards(orbit.yaw, want, far ? 1 : 0.08) };
+    if (Math.abs(dx) + Math.abs(dz) + Math.abs(dy) > 0.05 || Math.abs(turn) > 0.01) invalidate();
+  }
   const n = narrow.matches ? 192 : 320;
   // the close-up tiles around the point looked at, whatever the flat map's zoom would ask for
   tiles.visible({ x: camera.x, z: camera.z, scale: 1 }, { w: n, h: n }, 0);
@@ -317,6 +363,12 @@ function drawRelief(t: number, dpr: number): void {
   for (const e of showPlayers && world ? entities.in(world.id, dim, t).filter((e) => e.class === "player") : []) {
     const at = project(view, size, e.x - camera.x, e.y + 2.6 - lookY, e.z - camera.z);
     if (at) marks.push({ px: at[0], py: at[1] - 11, name: e.name, uuid: e.uuid, subject: false, live: e.left === null });
+  }
+  // the creatures around the point looked at, as dots
+  for (const e of world ? entities.in(world.id, dim, t) : []) {
+    if ((e.class !== "monster" && e.class !== "creature") || !wanted(e) || Math.hypot(e.x - camera.x, e.z - camera.z) > 64) continue;
+    const at = project(view, size, e.x - camera.x, e.y + 1 - lookY, e.z - camera.z);
+    if (at) marks.push({ px: at[0], py: at[1], name: null, subject: false, live: true, creature: e.class === "monster" ? ("monster" as const) : ("animal" as const) });
   }
   overlay.marks(size, dpr, marks);
   // the tiles arrive one by one, and the ground under the eye settles
@@ -350,6 +402,7 @@ function setView3d(on: boolean): void {
     hover = null;
     closeCard();
   }
+  renderFollow();
   invalidate();
 }
 for (const r of document.querySelectorAll<HTMLInputElement>('input[name="view"]')) r.onchange = () => setView3d(r.value === "relief");
@@ -365,6 +418,7 @@ function turnRelief(dx: number, dy: number, moving: boolean): void {
     const [mx, mz] = pan(orbit, size, dx, dy);
     setCamera({ ...camera, x: camera.x + mx, z: camera.z + mz });
   } else {
+    if (following()) followTurn -= dx * 0.006;
     orbit = { ...orbit, yaw: orbit.yaw - dx * 0.006, pitch: Math.min(1.5, Math.max(0.12, orbit.pitch + dy * 0.005)) };
     invalidate();
   }
@@ -1166,6 +1220,8 @@ for (const [id, set] of overIt) {
 function setFollow(on: boolean): void {
   follow = on;
   $<HTMLInputElement>("opt-follow").checked = on;
+  renderFollow();
+  if (on && view3d && subject?.dimension === dim) return invalidate(); // the eye glides there
   if (on && subject && world && subject.world === world.id) {
     if (subject.dimension !== dim) void openDimension(subject.dimension, { x: subject.x, z: subject.z, scale: camera.scale });
     else setCamera({ ...camera, x: subject.x, z: subject.z }, { keepFollow: true });
@@ -1322,7 +1378,7 @@ async function start(): Promise<void> {
       if (s && world && follow && s.world === world.id) {
         if (s.dimension !== dim) void openDimension(s.dimension, { x: s.x, z: s.z, scale: camera.scale });
         else {
-          camera = { ...camera, x: s.x, z: s.z };
+          if (!view3d) camera = { ...camera, x: s.x, z: s.z };
           clearTimeout(hashTimer);
           hashTimer = window.setTimeout(() => void refreshNear(), 2000);
         }
@@ -1333,6 +1389,7 @@ async function start(): Promise<void> {
       const cast = list.map((p) => [p.world, p.dimension, p.name, p.live].join("\t")).join("\n");
       if (cast !== people) {
         people = cast;
+        renderFollow();
         if (tab === "found") renderPanel();
       }
       invalidate();

@@ -427,6 +427,19 @@ body.side-closed #side {
   top: calc(var(--gutter) + 2.75rem + var(--space-2));
   right: var(--gutter);
 }
+/* whom the 3D view follows: behind and above them, turning as they turn */
+#relief-follow {
+  top: var(--gutter);
+  left: var(--gutter);
+  max-width: calc(100% - 22rem);
+  overflow-x: auto;
+}
+body.side-closed #relief-follow {
+  left: calc(var(--gutter) + 2.75rem + var(--space-2));
+}
+body.embed #relief-follow {
+  display: none;
+}
 body.relief #map {
   cursor: move;
 }
@@ -936,6 +949,13 @@ body.embed #seen {
   }
   #relief-mode {
     top: calc(var(--gutter) + env(safe-area-inset-top) + 2.75rem + var(--space-2));
+  }
+  /* under the map's other switches, along the left edge */
+  #relief-follow,
+  body.side-closed #relief-follow {
+    top: calc(var(--gutter) + env(safe-area-inset-top) + 2 * (2.75rem + var(--space-2)));
+    left: var(--gutter);
+    max-width: calc(100% - 2 * var(--gutter));
   }
   /* no room for the words: the sheet's grip is there */
   body.relief #readout::before {

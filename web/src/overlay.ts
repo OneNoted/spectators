@@ -247,7 +247,7 @@ export class Overlay {
   }
 
   /** Over the land in three dimensions: who is where, already placed on the screen. Nothing else of the flat map's signs is drawn. */
-  marks(size: Size, dpr: number, list: { px: number; py: number; name: string | null; uuid?: string | null; subject: boolean; live: boolean }[]): void {
+  marks(size: Size, dpr: number, list: { px: number; py: number; name: string | null; uuid?: string | null; subject: boolean; live: boolean; creature?: "monster" | "animal" }[]): void {
     const { ctx } = this;
     const [w, h] = [Math.round(size.w * dpr), Math.round(size.h * dpr)];
     if (this.canvas.width !== w || this.canvas.height !== h) {
@@ -257,8 +257,20 @@ export class Overlay {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, size.w, size.h);
     this.hits = [];
-    this.taken = list.map((m) => [m.px - 14, m.py - 14, m.px + 14, m.py + 14]);
+    this.taken = list.filter((m) => !m.creature).map((m) => [m.px - 14, m.py - 14, m.px + 14, m.py + 14]);
+    // creatures first, as small dots under everyone's heads
     for (const m of list) {
+      if (!m.creature) continue;
+      ctx.beginPath();
+      ctx.arc(m.px, m.py, 3.5, 0, Math.PI * 2);
+      ctx.fillStyle = look[m.creature];
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = look.ink;
+      ctx.stroke();
+    }
+    for (const m of list) {
+      if (m.creature) continue;
       const colour = m.subject ? (m.live ? look.subject : look.thing) : look.player;
       const face = head(m.uuid);
       const side = m.subject ? 24 : 18;

@@ -65,6 +65,13 @@ export function project(m: Mat4, size: Size, x: number, y: number, z: number): [
   const cy = (m[1]! * x + m[5]! * y + m[9]! * z + m[13]!) / w;
   return [(cx * 0.5 + 0.5) * size.w, (0.5 - cy * 0.5) * size.h];
 }
+/** The yaw that puts the eye behind someone facing `degrees` in the game's terms (0 looks south, growing clockwise from above). */
+export const behind = (degrees: number): number => (degrees * Math.PI) / 180 + Math.PI;
+/** A step from one angle towards another, the short way round. */
+export function towards(from: number, to: number, share: number): number {
+  const turn = ((((to - from) % (2 * Math.PI)) + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
+  return from + turn * share;
+}
 /** How far a drag of (dx, dy) pixels moves the point looked at, in blocks east and south. */
 export function pan(o: Orbit, size: Size, dx: number, dy: number): [number, number] {
   const perPixel = (2 * o.distance * Math.tan(FOV / 2)) / size.h;

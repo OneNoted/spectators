@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { eye, pan, project, viewProjection } from "../src/relief";
+import { behind, eye, pan, project, towards, viewProjection } from "../src/relief";
 
 const size = { w: 800, h: 600 };
 const south = { yaw: 0, pitch: 0.6, distance: 100 };
@@ -34,4 +34,15 @@ test("dragging moves the ground with the pointer", () => {
   expect(pan(south, size, 0, 50)[1]).toBeLessThan(0);
   // turned a quarter, right on the screen is south
   expect(pan({ ...south, yaw: Math.PI / 2 }, size, 50, 0)[1]).toBeLessThan(0);
+});
+
+test("following puts the eye behind whoever is followed, and turns the short way", () => {
+  // someone facing south (0 in the game's terms) is seen from the north
+  const [x, , z] = eye({ ...south, yaw: behind(0) });
+  expect(Math.abs(x) < 1e-6 && z < 0).toBe(true);
+  // facing west (90): seen from the east
+  expect(eye({ ...south, yaw: behind(90) })[0]).toBeGreaterThan(0);
+  // from just short of a full turn to just past it is a small step, not a spin back
+  expect(towards(6.2, 0.1, 1) - 6.2).toBeCloseTo(0.1 + 2 * Math.PI - 6.2, 6);
+  expect(towards(0.1, 6.2, 0.5)).toBeLessThan(0.1);
 });

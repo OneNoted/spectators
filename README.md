@@ -140,6 +140,8 @@ To keep an existing archive and its pins, leave `world` unset for feeds joining 
 
 *3D*, beside the layers, shows the land around the middle of the map as columns you can turn: drag to turn and tilt, shift-drag (or two fingers) to move, scroll or pinch to zoom. It is drawn from the same tiles as the flat map and follows them as they change, with the subjects and other players standing on it. `?view=3d` opens the map on it.
 
+The buttons at the top left choose whom the view follows: it then stays behind and above that subject and turns as they turn, with the other players as heads and the creatures around as dots. Dragging still turns the eye around them; moving the view lets go.
+
 With a project that has a target `surface` (below), three ways of looking at it are offered:
 
 - **Now**: the land as it is. Ground above the target is tinted, the more the higher it stands; ground that has to be filled is tinted in the key colour.
