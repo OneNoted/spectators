@@ -135,11 +135,19 @@ function spark(history: History | undefined): HTMLElement | null {
   if (history?.label) box.append(el("figcaption", { className: "small muted", textContent: history.label }));
   return box;
 }
+/** Which of the panel's folded parts someone has opened: the panel is written again whenever its
+ * numbers change, and what was open must still be open. */
+const opened = new Set<string>();
+function folded(name: string, details: HTMLDetailsElement): HTMLDetailsElement {
+  details.open = opened.has(name);
+  details.addEventListener("toggle", () => (details.open ? opened.add(name) : opened.delete(name)));
+  return details;
+}
 function breakdown(b: Breakdown | undefined): HTMLElement | null {
   const rows = (b?.rows ?? []).filter((r) => r?.label);
   if (!rows.length) return null;
   const say = (v: string | number): string => (typeof v === "number" ? whole(v) : String(v));
-  return el("details", { className: "breakdown" }, [
+  return folded("breakdown", el("details", { className: "breakdown" }, [
     el("summary", { className: "small" }, [`${b!.label ?? "By part"} `, el("span", { className: "muted numeric", textContent: String(rows.length) })]),
     el(
       "ul",
@@ -155,7 +163,7 @@ function breakdown(b: Breakdown | undefined): HTMLElement | null {
         return row;
       }),
     ),
-  ]);
+  ]));
 }
 function figures(list: Figure[] | undefined): HTMLElement | null {
   const shown = (list ?? []).filter((f) => f && f.label !== undefined && f.value !== undefined);
@@ -214,7 +222,7 @@ export function projectPanel(status: Status | null, now: number, go: (name: stri
     out.push(el("section", { className: "subject-status" }, [head, ...doingDetails(act)]));
   }
   // how it is counted is there for whoever asks, not in the way of the numbers
-  if (status.summary) out.push(el("details", { className: "about small muted" }, [el("summary", { textContent: "How this is counted" }), el("p", { textContent: status.summary })]));
+  if (status.summary) out.push(folded("about", el("details", { className: "about small muted" }, [el("summary", { textContent: "How this is counted" }), el("p", { textContent: status.summary })])));
   if (status.updated) {
     const age = now - status.updated;
     out.push(el("p", { className: `small ${age > 300 ? "stale" : "muted"}`, textContent: age > 300 ? `These numbers stopped updating ${ago(age)}.` : `Updated ${ago(age)}.` }));
