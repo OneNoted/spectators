@@ -41,13 +41,46 @@ export interface Status {
   /** The surface the work is heading for. Its heights come separately (`/api/status/surface`); `version` changes when they do. */
   surface?: { world?: string; dimension?: string; x0: number; z0: number; version?: string };
 }
-/** A target surface: the y of the top block per column, rows going south from z0, columns east from x0; null where the project has no say. */
+/** A target surface: the y of the ground's top block per column, rows going south from z0, columns east from x0; null where the project has no say. */
 export interface Surface {
   world?: string;
   dimension?: string;
   x0: number;
   z0: number;
   rows: (number | null)[][];
+  /** What the finished work looks like, if the project has a design: per column the y of the top
+   * of whatever stands there (a tree's crown, a boulder, a pond's surface), where that isn't the ground. */
+  tops?: (number | null)[][];
+  /** Per column, which of `colours` its top is; null keeps the colour the land has now. */
+  cover?: (number | null)[][];
+  /** The design's colours as `#rrggbb`, at most 256. */
+  colours?: string[];
+}
+/** `#rrggbb` as three numbers, black for anything else. */
+export function rgb(colour: string): [number, number, number] {
+  const m = /^#?([0-9a-f]{6})$/i.exec(colour ?? "");
+  const n = m ? parseInt(m[1]!, 16) : 0;
+  return [n >> 16, (n >> 8) & 255, n & 255];
+}
+/** A design from above as pixels, one per column, lit from the north-west like the map; clear where it has no colour. */
+export function designPixels(s: Surface): { width: number; height: number; data: Uint8ClampedArray<ArrayBuffer> } | null {
+  if (!s.cover || !s.colours?.length) return null;
+  const [height, width] = [s.rows.length, Math.max(0, ...s.rows.map((r) => r.length))];
+  if (!width || !height) return null;
+  const colours = s.colours.map(rgb);
+  const top = (x: number, z: number): number | null => s.tops?.[z]?.[x] ?? s.rows[z]?.[x] ?? null;
+  const data = new Uint8ClampedArray(new ArrayBuffer(width * height * 4));
+  for (let z = 0; z < height; z++) {
+    for (let x = 0; x < width; x++) {
+      const c = colours[s.cover[z]?.[x] ?? -1];
+      const h = top(x, z);
+      if (!c || h === null) continue;
+      const slope = Math.max(-4, Math.min(4, h - (top(x - 1, z) ?? h) + (h - (top(x, z - 1) ?? h))));
+      const shade = 1 + (slope > 0 ? 0.075 : 0.11) * slope;
+      data.set([c[0] * shade, c[1] * shade, c[2] * shade, 255], (z * width + x) * 4);
+    }
+  }
+  return { width, height, data };
 }
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}, children: (Node | string)[] = []): HTMLElementTagNameMap[K] => {

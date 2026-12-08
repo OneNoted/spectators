@@ -626,9 +626,11 @@ async fn read_status(path: &std::path::Path) -> Option<(std::time::SystemTime, V
 /// seldom change. In their place is a `version` that changes when they do, and the rows are
 /// fetched on their own (`/api/status/surface`).
 fn lean(mut status: Value) -> Value {
-    if let Some(rows) = status.get_mut("surface").and_then(Value::as_object_mut).and_then(|s| s.remove("rows")) {
-        let version = rows.to_string().bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
-        status["surface"]["version"] = json!(format!("{version:016x}"));
+    if let Some(surface) = status.get_mut("surface").and_then(Value::as_object_mut).filter(|s| s.contains_key("rows")) {
+        // everything that is one value per column, and the colours they refer to
+        let heavy: Vec<_> = ["rows", "tops", "cover", "colours"].into_iter().filter_map(|k| surface.remove(k)).collect();
+        let version = json!(heavy).to_string().bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+        surface.insert("version".into(), json!(format!("{version:016x}")));
     }
     status
 }

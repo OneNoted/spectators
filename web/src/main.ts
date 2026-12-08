@@ -6,7 +6,7 @@ import { Entities, Glides, type Entity } from "./entities";
 import { Renderer, type GpuTile, type Layer } from "./gl";
 import { mobSkin } from "./mobs";
 import { glyphPath, headUrl, label, Overlay, restyle, sealColour, useHeads, type Hit } from "./overlay";
-import { percent, projectPanel, share, type Status, type Surface } from "./project";
+import { designPixels, percent, projectPanel, rgb, share, type Status, type Surface } from "./project";
 import { behind, NO_TARGET, pan, project, Relief, towards, type Orbit, type Region, type ReliefMode } from "./relief";
 import { describeLight, TileStore, UNKNOWN } from "./tiles";
 
@@ -220,6 +220,7 @@ function frame(): void {
     subjects: shown(subjects.filter((s) => s.world === world?.id && s.dimension === dim), t),
     entities: world ? entities.in(world.id, dim, t).filter(wanted) : [],
     below,
+    design: showDesign && designImage && surface && sameDimension(surface.dimension) && (!surface.world || surface.world === world?.id) ? { image: designImage, x0: surface.x0, z0: surface.z0 } : null,
     areas: showAreas && world ? (status?.areas ?? []).filter((a) => Array.isArray(a?.box) && a.box.length === 4 && (!a.world || a.world === world!.id) && (!a.dimension || a.dimension.replace(/[:/]/g, "_") === dim)) : [],
     containers: showContainers ? stored.filter((c) => !c.owner && c.dimension === dim) : [],
     holding,
@@ -244,6 +245,9 @@ let paletteData: Uint8Array | null = null;
 /** A project's target surface, and the version of it the status last named. */
 let surface: Surface | null = null;
 let surfaceVersion = "";
+/** The project's design from above, a pixel a column, and whether the flat map shows it. */
+let designImage: HTMLCanvasElement | null = null;
+let showDesign = false;
 let region: Region | null = null;
 let regionKey = "";
 let regionAt = 0;
@@ -280,7 +284,9 @@ const sameDimension = (d: string | undefined): boolean => !d || d.replace(/[:/]/
 function buildRegion(n: number): Region {
   const [x0, z0] = [Math.floor(camera.x / 16) * 16 - n / 2, Math.floor(camera.z / 16) * 16 - n / 2];
   const cells = new Uint16Array(n * n * 4);
-  const target = new Int16Array(n * n).fill(NO_TARGET);
+  const target = new Int16Array(n * n * 4);
+  for (let i = 0; i < target.length; i += 4) target[i] = NO_TARGET;
+  const colours = new Uint8Array(256 * 4);
   // Whole runs of columns from the close-up tiles, a tile at a time; where one isn't loaded yet,
   // column by column from whatever coarser tile covers it.
   for (let tz = z0 >> 9; tz <= (z0 + n - 1) >> 9; tz++) {
@@ -317,20 +323,25 @@ function buildRegion(n: number): Region {
   }
   if (surface && showAreas && sameDimension(surface.dimension) && (!surface.world || surface.world === world?.id)) {
     for (let iz = 0; iz < n; iz++) {
-      const row = surface.rows[z0 + iz - surface.z0];
+      const [row, tops, cover] = [surface.rows[z0 + iz - surface.z0], surface.tops?.[z0 + iz - surface.z0], surface.cover?.[z0 + iz - surface.z0]];
       if (!row) continue;
       for (let ix = 0; ix < n; ix++) {
-        const y = row[x0 + ix - surface.x0];
-        if (typeof y === "number") target[iz * n + ix] = y;
+        const [at, o] = [x0 + ix - surface.x0, (iz * n + ix) * 4];
+        const y = row[at];
+        if (typeof y !== "number") continue;
+        target[o] = y;
+        target[o + 1] = tops?.[at] ?? y;
+        target[o + 2] = cover?.[at] ?? -1;
       }
     }
+    (surface.colours ?? []).slice(0, 256).forEach((c, i) => colours.set([...rgb(c), 255], i * 4));
   }
   const centre = ((n / 2) * n + n / 2) * 4;
   if (cells[centre] !== UNKNOWN && !following()) {
     const h = (cells[centre + 1]! << 16) >> 16;
     lookY += (h - lookY) * (region ? 0.25 : 1);
   }
-  return { x0, z0, n, cells, target };
+  return { x0, z0, n, cells, target, colours };
 }
 /** The subject the 3D view follows, if it does. */
 const following = (): Subject | null => (view3d && follow && subject?.live && subject.world === world?.id && subject.dimension === dim ? subject : null);
@@ -650,6 +661,14 @@ function showStatus(next: Status | null): void {
       if (surfaceVersion !== version || !Array.isArray(s?.rows)) return;
       surface = s;
       regionKey = "";
+      designImage = null;
+      const pixels = designPixels(s);
+      if (pixels) {
+        designImage = document.createElement("canvas");
+        [designImage.width, designImage.height] = [pixels.width, pixels.height];
+        designImage.getContext("2d")!.putImageData(new ImageData(pixels.data, pixels.width, pixels.height), 0, 0);
+      }
+      $("opt-design-row").hidden = !designImage;
       $("relief-mode").hidden = !view3d;
       invalidate();
     }, () => {
@@ -1279,6 +1298,7 @@ const overIt: [string, (on: boolean) => void][] = [
   ["opt-below", (on) => (showBelow = on)],
   ["opt-containers", (on) => (showContainers = on)],
   ["opt-project", (on) => (showAreas = on)],
+  ["opt-design", (on) => (showDesign = on)],
 ];
 // what the viewer switched off stays off the next time they open the map
 const hiddenMarks = new Set((recall("spectators.hidden") ?? "").split(",").filter(Boolean));
