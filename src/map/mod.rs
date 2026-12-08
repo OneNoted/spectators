@@ -8,6 +8,7 @@ mod queries;
 #[cfg(test)]
 mod tests;
 mod tiles;
+mod view;
 
 use crate::{
     config::{Config, MapConfig},

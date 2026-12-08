@@ -1,11 +1,12 @@
 use super::{
     dir, live,
     queries::{self as q, bad, missing, Problem, Window},
-    seed, send, Event, Map,
+    seed, send, view, Event, Map,
 };
 use crate::{
     hub::{Feed, Hub},
-    terrain::now,
+    protocol::ids::PROTOCOL,
+    terrain::{decode_patches, now},
 };
 use anyhow::Result;
 use axum::{
@@ -29,7 +30,7 @@ use std::{
     time::Duration,
 };
 use subtle::ConstantTimeEq;
-use tokio::sync::{broadcast, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 #[derive(Clone)]
 struct App {
@@ -239,6 +240,163 @@ async fn tile(State(a): State<App>, Path((w, d, l, x, z)): Path<(String, String,
         bytes,
     )
         .into_response())
+}
+
+/// A chunk as the game sent it, for a viewer that draws the world itself (`view::pack`): as a
+/// subject has it loaded right now, or else as the archive keeps it.
+async fn chunk(State(a): State<App>, Path((w, d, x, z)): Path<(String, String, i32, i32)>) -> Reply<Response> {
+    let loaded = a.hub.feeds.iter().find_map(|feed| {
+        let mut s = feed.world.state();
+        if !s.ready || dir(&s.dimension) != d || s.terrain.world().is_none_or(|id| **id != *w) {
+            return None;
+        }
+        let dimension = s.dimension.clone();
+        s.terrain.get(&dimension, x, z)
+    });
+    let live = if loaded.is_some() { "1" } else { "0" };
+    let body = blocking(move || {
+        let (frame, patches) = match loaded {
+            Some(chunk) => chunk,
+            None => {
+                // only a dimension the map knows: asking must not make the archive a new one
+                q::dimension(&a.map.reader.lock().unwrap(), &w, &d)?;
+                let stored = a.map.archive.dimension(&w, &d)?.get(x, z)?.filter(|c| c.format == PROTOCOL as u16).ok_or_else(missing)?;
+                (stored.base, decode_patches(&stored.patches))
+            }
+        };
+        view::pack(&frame, &patches)
+    })
+    .await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::CONTENT_ENCODING, "gzip"),
+            (header::CACHE_CONTROL, "no-cache"),
+            (header::HeaderName::from_static("x-live"), live),
+        ],
+        body,
+    )
+        .into_response())
+}
+/// Where a feed's subject is, for a viewer: the place (which world, and how tall it is) and the pose.
+fn seen_from(feed: &Feed) -> Option<(Value, Value)> {
+    let w = feed.world.state();
+    let (p, subject) = (w.pose.filter(|_| w.ready)?, w.subject.as_ref()?);
+    let height = w.dim_info.map(|d| json!({"min_y":d.min_y,"height":d.height}));
+    let place = json!({"world":&**w.terrain.world()?,"dimension":dir(&w.dimension),"limits":height,"name":feed.name.as_ref().unwrap_or(&subject.username),"uuid":live::dashed(subject.uuid)});
+    Some((place, json!([p.x, p.y, p.z, p.yaw, p.pitch, p.on_ground])))
+}
+/// What one feed's world has to tell a viewer, passed on until the viewer has gone: each event
+/// as `view::told` puts it, or `None` once the listener fell too far behind to be told one by one.
+fn overhear(feed: &Arc<Feed>, tx: mpsc::Sender<(usize, Option<(&'static str, Value)>)>) {
+    let (id, mut events) = (feed.id, feed.world.events.subscribe());
+    tokio::spawn(async move {
+        loop {
+            let heard = tokio::select! {
+                () = tx.closed() => break,
+                event = events.recv() => match event {
+                    Ok(event) => match view::told(&event) {
+                        Some(told) => Some(told),
+                        None => continue,
+                    },
+                    Err(broadcast::error::RecvError::Lagged(_)) => None,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+            };
+            if tx.send((id, heard)).await.is_err() {
+                break;
+            }
+        }
+    });
+}
+/// One feed as a viewer follows it: where its subject is (`place`, then `pose` up to twenty times
+/// a second), and what changes around it (`view::told`). `offline` while there is no subject.
+/// Subjects in the same world change the same land, so the chunks and blocks of the others are
+/// told too.
+async fn follow(State(a): State<App>, Path(name): Path<String>) -> Reply<impl IntoResponse> {
+    let feed = a.hub.feeds.iter().find(|feed| feed.label() == name).cloned().ok_or_else(missing)?;
+    let stream = async_stream::stream! {
+        let (tx, mut heard) = mpsc::channel(1024);
+        a.hub.feeds.iter().for_each(|feed| overhear(feed, tx.clone()));
+        let mut tick = tokio::time::interval(Duration::from_millis(50));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let (mut place, mut pose, mut online) = (Value::Null, Value::Null, true);
+        let say = |name: &'static str, data: &Value| Ok::<_, Infallible>(SseEvent::default().event(name).data(data.to_string()));
+        loop {
+            tokio::select! {
+                _ = tick.tick() => match seen_from(&feed) {
+                    Some((here, now)) => {
+                        online = true;
+                        if here != place {
+                            place = here;
+                            yield say("place", &place);
+                        }
+                        if now != pose {
+                            pose = now;
+                            yield say("pose", &pose);
+                        }
+                    }
+                    None if online => {
+                        (online, place, pose) = (false, Value::Null, Value::Null);
+                        yield say("offline", &json!({}));
+                    }
+                    None => {}
+                },
+                Some((from, told)) = heard.recv() => {
+                    let own = from == feed.id;
+                    match told {
+                        Some((name, data)) => {
+                            let shared = || {
+                                let here = feed.world.state().whereabouts();
+                                matches!(name, "chunk" | "blocks" | "light") && here.is_some() && here == a.hub.feeds[from].world.state().whereabouts()
+                            };
+                            if own || shared() {
+                                yield say(name, &data);
+                            }
+                        }
+                        // too far behind to catch up change by change: the viewer loads its chunks again
+                        None => yield say("moved", &json!({})),
+                    }
+                }
+            }
+        }
+    };
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(20))))
+}
+/// A file of the site's 3D viewer (`[map] viewer`), the page itself at `view/`.
+async fn viewer(State(a): State<App>, uri: Uri, h: HeaderMap) -> Reply<Response> {
+    let file = uri.path().strip_prefix("/view/").ok_or_else(missing)?;
+    let file = if file.is_empty() { "index.html" } else { file };
+    let (folder, mime) = a.map.cfg.viewer.as_ref().filter(|_| view::inside(file)).zip(view::mime(file)).ok_or_else(missing)?;
+    let path = folder.join(file);
+    let meta = tokio::fs::metadata(&path).await.ok().filter(std::fs::Metadata::is_file).ok_or_else(missing)?;
+    let written = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis());
+    let tag = format!("\"{:x}-{written:x}\"", meta.len());
+    let fresh = h
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|s| s.trim().trim_start_matches("W/") == tag));
+    let mut r =
+        if fresh { StatusCode::NOT_MODIFIED.into_response() } else { tokio::fs::read(&path).await.map_err(|_| missing())?.into_response() };
+    r.headers_mut().insert(header::CONTENT_TYPE, mime.parse().unwrap());
+    r.headers_mut().insert(header::CACHE_CONTROL, "no-cache".parse().unwrap());
+    if let Ok(tag) = tag.parse() {
+        r.headers_mut().insert(header::ETAG, tag);
+    }
+    if file == "index.html" {
+        // a renderer compiles WebAssembly, and often its packet readers, at run time, and starts
+        // workers, some of them from blobs; nothing comes from another site but pictures
+        // (skins, heads), from wherever `[map] heads` points
+        let heads = a.map.cfg.heads.as_deref().and_then(origin).unwrap_or_default();
+        let policy = format!(
+            "default-src 'self'; script-src 'self' 'unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; \
+             connect-src 'self' data: blob: {heads}; img-src 'self' data: blob: {heads}"
+        );
+        if let Ok(policy) = policy.trim_end().parse() {
+            r.headers_mut().insert(header::CONTENT_SECURITY_POLICY, policy);
+        }
+    }
+    Ok(r)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -564,6 +722,10 @@ pub(super) fn router(
         .route("/map.js", get(asset))
         .route("/map.css", get(asset))
         .route("/theme/{file}", get(theme))
+        .route("/view/", get(viewer))
+        .route("/view/{*file}", get(viewer))
+        .route("/api/view/{feed}", get(follow))
+        .route("/api/w/{world}/{dim}/chunk/{x}/{z}", get(chunk))
         .route("/api/info", get(info))
         .route("/api/events", get(events))
         .route("/api/status", get(status))

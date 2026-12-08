@@ -97,3 +97,7 @@ listen = "127.0.0.1:25568"
 # The address spectators join in Minecraft. With it set, the map tells its visitors how to watch
 # from the game. Leave it out if the map's visitors shouldn't be pointed at the cam.
 # join_address = "cam.example.org"
+# A 3D viewer of your own: a folder with an index.html and what it loads, served under view/. The
+# map then offers "Watch in 3D" for each subject. The README says what the viewer is given to draw
+# from ("A viewer with real blocks"); the renderer and its textures are yours to bring.
+# viewer = "viewer"

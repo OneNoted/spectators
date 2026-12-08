@@ -48,7 +48,7 @@ pub fn info(map: &Map, db: &Connection, current: &[Arc<str>], can_edit: bool) ->
     let sets: Vec<_> =
         sets().iter().map(|s| json!({"name":s.name,"dimension":s.dimension,"spacing":s.spacing,"separation":s.separation})).collect();
     Ok(
-        json!({"worlds":worlds,"version":crate::protocol::ids::VERSION_NAME,"can_edit":can_edit,"kinds":poi::kinds(),"structures":poi::structures(),"sets":sets,"archive":map.archive_health(),"join":map.cfg.join_address,"heads":map.cfg.heads,"status":map.cfg.status.is_some()}),
+        json!({"worlds":worlds,"version":crate::protocol::ids::VERSION_NAME,"can_edit":can_edit,"kinds":poi::kinds(),"structures":poi::structures(),"sets":sets,"archive":map.archive_health(),"join":map.cfg.join_address,"heads":map.cfg.heads,"status":map.cfg.status.is_some(),"viewer":map.cfg.viewer.is_some()}),
     )
 }
 pub fn biomes(db: &Connection, w: &str) -> Result<Value> {

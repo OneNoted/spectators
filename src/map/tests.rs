@@ -695,3 +695,165 @@ async fn containers_are_listed_per_world_with_what_they_hold() -> Result<()> {
     m.finish()?;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_viewer_reads_chunks_and_follows_a_feed() -> Result<()> {
+    use crate::terrain::encode_patches;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+        net::{TcpListener, TcpStream},
+        time::timeout,
+    };
+    async fn event(lines: &mut Lines<BufReader<TcpStream>>, name: &str) -> Result<Value> {
+        while let Some(line) = timeout(Duration::from_secs(5), lines.next_line()).await.map_err(|_| anyhow!("no {name} event"))?? {
+            if line.strip_prefix("event: ") == Some(name) {
+                let data = lines.next_line().await?.unwrap();
+                return Ok(serde_json::from_str(data.strip_prefix("data: ").unwrap())?);
+            }
+        }
+        anyhow::bail!("event stream closed")
+    }
+    /// The packets of a chunk as a viewer gets it.
+    fn unpacked(body: &[u8]) -> Result<Vec<Vec<u8>>> {
+        let mut plain = vec![];
+        GzDecoder::new(body).read_to_end(&mut plain)?;
+        let (mut packets, mut rest) = (vec![], &plain[..]);
+        while let Some((length, more)) = rest.split_first_chunk::<4>() {
+            let (packet, more) = more.split_at(u32::from_be_bytes(*length) as usize);
+            packets.push(packet.to_vec());
+            rest = more;
+        }
+        Ok(packets)
+    }
+    let block = |x, y, z, state: i32| {
+        let mut p = packet(play::BLOCK_UPDATE);
+        p.put_i64(block_pos(x, y, z));
+        p.put_varint(state);
+        crate::protocol::Packet::new(p.freeze())
+    };
+    let site = tempdir()?;
+    for (name, content) in [("index.html", "<!doctype html>"), ("viewer.js", "export {}"), ("notes.txt", "private")] {
+        fs::write(site.path().join(name), content)?;
+    }
+
+    let mut f = Fixture::new()?;
+    let (m, tx) = f.start()?;
+    f.dimension(&tx)?;
+    let changed = block(33, 70, 5, 9);
+    f.chunk(Some(&tx), 2, 0, 0, encode_patches(std::slice::from_ref(&changed)))?;
+    m.finish()?;
+    drop(m);
+
+    // a map without a viewer has no such page, and says so to its own
+    let (m, _tx) = f.start()?;
+    let hub = Arc::new(Hub::new(&f.cfg, None, None));
+    let r = http::router(m.clone(), hub, tokio::sync::watch::channel(vec![]).1, tokio::sync::watch::channel(Default::default()).1);
+    assert_eq!(get(&r, "/api/info").await?["viewer"], false);
+    assert_eq!(call(&r, Method::GET, "/view/", true, &[], Value::Null).await?.0, StatusCode::NOT_FOUND);
+    m.finish()?;
+    drop((m, r));
+
+    f.cfg.map.viewer = Some(site.path().into());
+    let feed = |name: &str, port: u16| crate::config::NamedFeed {
+        name: name.into(),
+        world: None,
+        addr: format!("127.0.0.1:{port}"),
+        inject: None,
+    };
+    f.cfg.feeds = vec![feed("fixture", 1), feed("other", 2)];
+    let (m, _tx) = f.start()?;
+    let hub = Arc::new(Hub::new(&f.cfg, None, None));
+    let r = http::router(m.clone(), hub.clone(), tokio::sync::watch::channel(vec![]).1, tokio::sync::watch::channel(Default::default()).1);
+    assert_eq!(get(&r, "/api/info").await?["viewer"], true);
+
+    // the viewer's own files, and nothing else from its folder or above it
+    let (s, h, b) = call(&r, Method::GET, "/view/", true, &[], Value::Null).await?;
+    assert_eq!((s, &b[..]), (StatusCode::OK, &b"<!doctype html>"[..]));
+    assert!(h[header::CONTENT_SECURITY_POLICY].to_str()?.contains("default-src 'self'"));
+    let (s, h, _) = call(&r, Method::GET, "/view/viewer.js", true, &[], Value::Null).await?;
+    assert_eq!((s, h[header::CONTENT_TYPE].to_str()?), (StatusCode::OK, "text/javascript"));
+    let tag = h[header::ETAG].to_str()?.to_owned();
+    let (s, _, b) = call(&r, Method::GET, "/view/viewer.js", true, &[("if-none-match", &tag)], Value::Null).await?;
+    assert_eq!((s, b.len()), (StatusCode::NOT_MODIFIED, 0));
+    for path in ["/view/notes.txt", "/view/missing.js", "/view/..%2Fspectators.toml", "/view/../spectators.toml", "/view/.hidden.js"] {
+        assert_eq!(call(&r, Method::GET, path, true, &[], Value::Null).await?.0, StatusCode::NOT_FOUND, "{path}");
+    }
+
+    // an archived chunk: the packet the server sent, then what changed in it since
+    let base = format!("/api/w/{}/{DIR}/chunk", f.world);
+    let (s, h, b) = call(&r, Method::GET, &format!("{base}/2/0"), true, &[], Value::Null).await?;
+    assert_eq!((s, h[header::CONTENT_ENCODING].to_str()?, h["x-live"].to_str()?), (StatusCode::OK, "gzip", "0"));
+    let packets = unpacked(&b)?;
+    assert_eq!(packets.len(), 2);
+    assert_eq!((packets[0][0], &packets[0][1..9]), (play::LEVEL_CHUNK_WITH_LIGHT as u8, &[0, 0, 0, 2, 0, 0, 0, 0][..]));
+    assert_eq!(packets[1], changed.raw);
+    assert_eq!(call(&r, Method::GET, &format!("{base}/9/9"), true, &[], Value::Null).await?.0, StatusCode::NOT_FOUND, "never seen");
+    let elsewhere = format!("/api/w/elsewhere/{DIR}/chunk/2/0");
+    assert_eq!(call(&r, Method::GET, &elsewhere, true, &[], Value::Null).await?.0, StatusCode::NOT_FOUND);
+    assert!(!f.cfg.data_dir.join("world/elsewhere").exists(), "asking for a world must not make one");
+
+    // a feed's subject comes online: where it is, then what it loads and changes
+    {
+        let mut w = hub.feeds[0].world.state();
+        w.terrain.set_world(f.world.to_string());
+        w.dimension = NAME.into();
+        w.dim_info = vanilla_dimension(NAME);
+        w.subject = Some(crate::world::Subject { username: "fixture".into(), uuid: 1, entity_id: 0 });
+        w.pose = Some(crate::world::Pose { x: 88.5, y: 70.0, z: 81.5, yaw: 90.0, pitch: 10.0, on_ground: true });
+        w.ready = true;
+    }
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let addr = listener.local_addr()?;
+    let server = tokio::spawn(http::serve(listener, m.clone(), hub.clone()));
+    let mut stream = TcpStream::connect(addr).await?;
+    stream.write_all(b"GET /api/view/fixture HTTP/1.1\r\nHost: localhost\r\n\r\n").await?;
+    let mut lines = BufReader::new(stream).lines();
+    let place = event(&mut lines, "place").await?;
+    assert_eq!((&place["world"], &place["dimension"], &place["name"]), (&json!(&*f.world), &json!(DIR), &json!("fixture")));
+    assert_eq!(place["limits"], json!({"min_y":-64,"height":384}));
+    assert_eq!(event(&mut lines, "pose").await?, json!([88.5, 70.0, 81.5, 90.0, 10.0, true]));
+
+    let mut loaded = bench::sample(3, 0);
+    loaded[1..5].copy_from_slice(&5i32.to_be_bytes());
+    loaded[5..9].copy_from_slice(&5i32.to_be_bytes());
+    hub.feeds[0].on_play(loaded.clone().into());
+    assert_eq!(event(&mut lines, "chunk").await?, json!({"x":5,"z":5}));
+    hub.feeds[0].on_play(block(81, -3, 95, 77).raw.clone());
+    assert_eq!(event(&mut lines, "blocks").await?, json!([[81, -3, 95, 77]]));
+    // the chunk a subject has loaded is served as it is now, without the archive
+    let (s, h, b) = call(&r, Method::GET, &format!("{base}/5/5"), true, &[], Value::Null).await?;
+    assert_eq!((s, h["x-live"].to_str()?), (StatusCode::OK, "1"));
+    let packets = unpacked(&b)?;
+    assert_eq!((packets.len(), &packets[0][..], &packets[1][..]), (2, &loaded[..], &block(81, -3, 95, 77).raw[..]));
+
+    // another subject in the same world works on the same land, so what it loads and changes is
+    // told too; what one in another dimension does is not
+    {
+        let mut w = hub.feeds[1].world.state();
+        w.terrain.set_world(f.world.to_string());
+        w.dimension = "minecraft:the_nether".into();
+        w.subject = Some(crate::world::Subject { username: "other".into(), uuid: 2, entity_id: 0 });
+        w.ready = true;
+    }
+    let at = |x: i32, z: i32| {
+        let mut chunk = bench::sample(3, 0);
+        chunk[1..5].copy_from_slice(&x.to_be_bytes());
+        chunk[5..9].copy_from_slice(&z.to_be_bytes());
+        Bytes::from(chunk)
+    };
+    hub.feeds[1].on_play(at(7, 7));
+    tokio::time::sleep(Duration::from_millis(200)).await; // where it is counts when the viewer is told, a moment later
+    hub.feeds[1].world.state().dimension = NAME.into();
+    hub.feeds[1].on_play(at(6, 5));
+    assert_eq!(event(&mut lines, "chunk").await?, json!({"x":6,"z":5}), "the one in the nether was passed over");
+    hub.feeds[1].on_play(block(97, 3, 81, 5).raw.clone());
+    assert_eq!(event(&mut lines, "blocks").await?, json!([[97, 3, 81, 5]]));
+
+    assert_eq!(call(&r, Method::GET, "/api/view/nobody", true, &[], Value::Null).await?.0, StatusCode::NOT_FOUND);
+    // and when the subject leaves, the viewer is told
+    hub.feeds[0].world.state().reset();
+    event(&mut lines, "offline").await?;
+    server.abort();
+    m.finish()?;
+    Ok(())
+}
