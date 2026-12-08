@@ -1,7 +1,7 @@
 // The map server's HTTP API (see src/map/http.rs).
 
 import type { EntityDelta } from "./entities";
-import type { Status } from "./project";
+import type { Status, Surface } from "./project";
 
 export interface Dimension {
   id: string;
@@ -161,6 +161,7 @@ export class Api {
   }
   tiles = (world: string, dim: string) => this.json<{ tiles: TileRef[] }>(`${this.dim(world, dim)}/tiles`);
   status = () => this.json<Status>("/api/status");
+  surface = () => this.json<Surface>("/api/status/surface");
   async tile(world: string, dim: string, [level, x, z, version]: TileRef, signal?: AbortSignal): Promise<ArrayBuffer> {
     const r = await fetch(`${this.base}${this.dim(world, dim)}/tile/${level}/${x}/${z}?v=${version}`, { signal });
     if (!r.ok) throw new Error(`tile ${level}/${x}/${z}: ${r.status}`);

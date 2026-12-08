@@ -136,9 +136,23 @@ The mobs, players and sounds around another subject stay with its own feed: `/ho
 
 To keep an existing archive and its pins, leave `world` unset for feeds joining that world and keep your existing `[archive] world_id` setting. This also preserves a seed-only archive when no ID was configured. If upgrading a pre-archive `data/terrain` cache, list its original feed first.
 
+### The land in three dimensions
+
+*3D*, beside the layers, shows the land around the middle of the map as columns you can turn: drag to turn and tilt, shift-drag (or two fingers) to move, scroll or pinch to zoom. It is drawn from the same tiles as the flat map and follows them as they change, with the subjects and other players standing on it. `?view=3d` opens the map on it.
+
+The buttons at the top left choose whom the view follows: it then stays behind and above that subject and turns as they turn, with the other players as heads and the creatures around as dots. Dragging still turns the eye around them; moving the view lets go.
+
+With a project that has a target `surface` (below), three ways of looking at it are offered:
+
+- **Now**: the land as it is. Ground above the target is tinted, the more the higher it stands; ground that has to be filled is tinted in the key colour.
+- **To cut**: the ground as the project will leave it, with what still stands above it see-through.
+- **Target**: the finished land.
+
+It is a height map, not the world: one top block and one height per column. So there are no caves, overhangs, trees with air under them or builds with rooms, and the side of a cliff is one earth colour whatever it is made of. It shows a square of 320 columns (192 on a narrow screen) around the point looked at.
+
 ### A project on the map
 
-The map can report on something the subjects are working on: a dig, a build, a farm. It doesn't work the numbers out. You write them to a JSON file, from a script, a cron job or the bot itself, and name the file in `[map] status`. The map reads it again whenever it changes and tells every open page. Write it to a temporary name and rename it, so it is never read half-written; a file that isn't a JSON object, or is larger than 1 MiB, is ignored until it is.
+The map can report on something the subjects are working on: a dig, a build, a farm. It doesn't work the numbers out. You write them to a JSON file, from a script, a cron job or the bot itself, and name the file in `[map] status`. The map reads it again whenever it changes and tells every open page. Write it to a temporary name and rename it, so it is never read half-written; a file caught halfway is ignored until it is whole.
 
 Every field is optional:
 
@@ -159,7 +173,8 @@ Every field is optional:
       "history": { "values": [84, 0, 66, 67] }
     }
   ],
-  "areas": [{ "dimension": "minecraft:overworld", "box": [-64, -32, -49, -17], "done": 0.6, "label": "west" }]
+  "areas": [{ "dimension": "minecraft:overworld", "box": [-64, -32, -49, -17], "done": 0.6, "label": "west" }],
+  "surface": { "dimension": "minecraft:overworld", "x0": -64, "z0": -32, "rows": [[70, 70, null], [70, 69, 69]] }
 }
 ```
 
@@ -168,6 +183,9 @@ Every field is optional:
 - A `history` is drawn as a small line, oldest value first.
 - A subject's `name` is the feed's name: pressing its line shows it on the map.
 - An area's `box` is `[x0, z0, x1, z1]` in blocks, both corners included, and `done` is a share from 0 to 1. What is left is shaded, the more the darker. `world` and `dimension` say where it is; without them it is drawn in every one.
+
+- A `surface` is where the work is heading: the y of the top block of each column when it is done, as rows going south from `z0`, each going east from `x0`, with `null` where the project has no say. The [3D view](#the-land-in-three-dimensions) draws the land against it. Its rows are sent to a page once, not with every change of the file.
+- A file that isn't a JSON object, or is larger than 4 MiB, is ignored.
 
 Anyone who can open the map can read the file, so put nothing in it that they shouldn't see.
 

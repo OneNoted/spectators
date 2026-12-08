@@ -142,6 +142,29 @@ void main() {
   o = vec4(c, 1.0);
 }`;
 
+/** The block colours as a texture 256 wide: RGBA per block state; alpha carries the tint (0 none, 1 grass, 2 foliage, 3 water). */
+export function paletteImage(rgba: Uint8Array): { rows: number; data: Uint8Array } {
+  const rows = Math.max(1, Math.ceil(rgba.length / 4 / 256));
+  const data = new Uint8Array(rows * 256 * 4);
+  data.set(rgba.subarray(0, data.length));
+  return { rows, data };
+}
+/** The biome colours as a 256 by 3 texture: row 0 grass, row 1 foliage, row 2 water, one column per biome id. */
+export function biomeImage(biomes: Biome[]): Uint8Array {
+  const data = new Uint8Array(256 * 3 * 4);
+  const fallback: [string, string, string] = ["#79c05a", "#59ae30", "#3f76e4"];
+  for (let i = 0; i < 256; i++) {
+    const b = biomes[i];
+    [b?.grass ?? fallback[0], b?.foliage ?? fallback[1], b?.water ?? fallback[2]].forEach((colour, row) => {
+      let [r, g, bl] = hex(colour);
+      // water is stored relative to the default water colour, so default water stays as painted
+      if (row === 2) [r, g, bl] = [Math.min(255, (r / 0x3f) * 134), Math.min(255, (g / 0x76) * 134), Math.min(255, (bl / 0xe4) * 134)];
+      data.set([r, g, bl, 255], (row * 256 + i) * 4);
+    });
+  }
+  return data;
+}
+
 function compile(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgram {
   const program = gl.createProgram()!;
   for (const [type, src] of [
@@ -204,31 +227,16 @@ export class Renderer {
     return this.uniforms.get(k)!;
   }
 
-  /** RGBA per block state; alpha carries the tint (0 none, 1 grass, 2 foliage, 3 water). */
   setPalette(rgba: Uint8Array): void {
     const gl = this.gl;
-    const rows = Math.max(1, Math.ceil(rgba.length / 4 / 256));
-    const padded = new Uint8Array(rows * 256 * 4);
-    padded.set(rgba.subarray(0, padded.length));
+    const { rows, data } = paletteImage(rgba);
     gl.bindTexture(gl.TEXTURE_2D, this.palette);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, padded);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
   }
-  /** Row 0 grass, row 1 foliage, row 2 water, one column per biome id. */
   setBiomes(biomes: Biome[]): void {
     const gl = this.gl;
-    const data = new Uint8Array(256 * 3 * 4);
-    const fallback: [string, string, string] = ["#79c05a", "#59ae30", "#3f76e4"];
-    for (let i = 0; i < 256; i++) {
-      const b = biomes[i];
-      [b?.grass ?? fallback[0], b?.foliage ?? fallback[1], b?.water ?? fallback[2]].forEach((colour, row) => {
-        let [r, g, bl] = hex(colour);
-        // water is stored relative to the default water colour, so default water stays as painted
-        if (row === 2) [r, g, bl] = [Math.min(255, (r / 0x3f) * 134), Math.min(255, (g / 0x76) * 134), Math.min(255, (bl / 0xe4) * 134)];
-        data.set([r, g, bl, 255], (row * 256 + i) * 4);
-      });
-    }
     gl.bindTexture(gl.TEXTURE_2D, this.biomes);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 3, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 3, 0, gl.RGBA, gl.UNSIGNED_BYTE, biomeImage(biomes));
   }
 
   upload = (data: TileData): GpuTile => {

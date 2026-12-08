@@ -417,6 +417,45 @@ body.side-closed #side {
   right: var(--gutter);
   padding: 0 var(--space-4);
 }
+/* the flat map or the land in three dimensions, and what the latter shows of a project */
+#view-mode,
+#relief-mode {
+  top: var(--gutter);
+  right: calc(var(--gutter) + 7.75rem);
+}
+#relief-mode {
+  top: calc(var(--gutter) + 2.75rem + var(--space-2));
+  right: var(--gutter);
+}
+/* whom the 3D view follows: behind and above them, turning as they turn */
+#relief-follow {
+  top: var(--gutter);
+  left: var(--gutter);
+  max-width: calc(100% - 22rem);
+  overflow-x: auto;
+}
+body.side-closed #relief-follow {
+  left: calc(var(--gutter) + 2.75rem + var(--space-2));
+}
+body.embed #relief-follow {
+  display: none;
+}
+body.relief #map {
+  cursor: move;
+}
+body.relief #readout > :not(#bar),
+body.relief #bar {
+  visibility: hidden;
+}
+body.relief #readout::before {
+  content: "Drag to turn. Shift-drag or two fingers to move. Scroll or pinch to zoom.";
+  position: absolute;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+body.embed #relief-mode {
+  display: none;
+}
 #zoom {
   right: var(--gutter);
   bottom: var(--gutter);
@@ -903,6 +942,24 @@ body.embed #seen {
   }
   #layers-toggle span {
     display: none;
+  }
+  #view-mode {
+    top: calc(var(--gutter) + env(safe-area-inset-top));
+    right: calc(var(--gutter) + 2.75rem + var(--space-2));
+  }
+  #relief-mode {
+    top: calc(var(--gutter) + env(safe-area-inset-top) + 2.75rem + var(--space-2));
+  }
+  /* under the map's other switches, along the left edge */
+  #relief-follow,
+  body.side-closed #relief-follow {
+    top: calc(var(--gutter) + env(safe-area-inset-top) + 2 * (2.75rem + var(--space-2)));
+    left: var(--gutter);
+    max-width: calc(100% - 2 * var(--gutter));
+  }
+  /* no room for the words: the sheet's grip is there */
+  body.relief #readout::before {
+    content: none;
   }
   #layers {
     top: calc(var(--gutter) + env(safe-area-inset-top) + 2.75rem + var(--space-2));

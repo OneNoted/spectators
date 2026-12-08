@@ -448,7 +448,7 @@ async fn events(State(a): State<App>) -> impl IntoResponse {
     .keep_alive(KeepAlive::new().interval(Duration::from_secs(20)))
 }
 /// The most a status file may hold: it is sent to every viewer each time it changes.
-const STATUS_LIMIT: u64 = 1 << 20;
+const STATUS_LIMIT: u64 = 4 << 20;
 /// What the site's status file (`[map] status`) says, and when it was written. `None` while
 /// there is no file, or while it isn't a JSON object of a sensible size: a writer may be halfway.
 async fn read_status(path: &std::path::Path) -> Option<(std::time::SystemTime, Value)> {
@@ -456,9 +456,24 @@ async fn read_status(path: &std::path::Path) -> Option<(std::time::SystemTime, V
     let value: Value = serde_json::from_slice(&tokio::fs::read(path).await.ok()?).ok()?;
     value.is_object().then_some((meta.modified().ok()?, value))
 }
+/// The status as viewers are told it: without the rows of its target surface, which are large and
+/// seldom change. In their place is a `version` that changes when they do, and the rows are
+/// fetched on their own (`/api/status/surface`).
+fn lean(mut status: Value) -> Value {
+    if let Some(rows) = status.get_mut("surface").and_then(Value::as_object_mut).and_then(|s| s.remove("rows")) {
+        let version = rows.to_string().bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+        status["surface"]["version"] = json!(format!("{version:016x}"));
+    }
+    status
+}
 async fn status(State(a): State<App>) -> Reply<Json<Value>> {
     let path = a.map.cfg.status.as_ref().ok_or_else(missing)?;
-    Ok(Json(read_status(path).await.ok_or_else(missing)?.1))
+    Ok(Json(lean(read_status(path).await.ok_or_else(missing)?.1)))
+}
+async fn status_surface(State(a): State<App>) -> Reply<Json<Value>> {
+    let path = a.map.cfg.status.as_ref().ok_or_else(missing)?;
+    let mut status = read_status(path).await.ok_or_else(missing)?.1;
+    Ok(Json(status.get_mut("surface").filter(|s| s["rows"].is_array()).map(Value::take).ok_or_else(missing)?))
 }
 
 /// A file of the site's own theme (`[map] theme`): its stylesheet, and the fonts and images beside
@@ -548,6 +563,7 @@ pub(super) fn router(
         .route("/api/info", get(info))
         .route("/api/events", get(events))
         .route("/api/status", get(status))
+        .route("/api/status/surface", get(status_surface))
         .route("/api/blocks", get(|State(a): State<App>| async move { Json(a.map.blocks.clone()) }))
         .route(
             "/api/palette",
@@ -607,7 +623,7 @@ pub async fn serve(listener: tokio::net::TcpListener, map: Arc<Map>, hub: Arc<Hu
             if let Some(path) = map.cfg.status.as_ref().filter(|_| ticks.is_multiple_of(4) && map.events.receiver_count() > 0) {
                 if let Some((written, value)) = read_status(path).await.filter(|(written, _)| reported != Some(*written)) {
                     reported = Some(written);
-                    send(&map.events, "status", value);
+                    send(&map.events, "status", lean(value));
                 }
             }
             // open maps hear about lost archive writes as they happen (new ones read /api/info)
@@ -658,6 +674,12 @@ mod tests {
         assert!(super::read_status(&path).await.is_none(), "not an object");
         std::fs::write(&path, r#"{"title":"Hill","progress":{"done":2,"total":8}}"#).unwrap();
         assert_eq!(super::read_status(&path).await.unwrap().1["progress"]["total"], 8);
+        // the rows of a target surface are left for their own request, under a version that follows them
+        let with = |rows: &str| serde_json::from_str(&format!(r#"{{"title":"Hill","surface":{{"x0":-8,"z0":4,"rows":{rows}}}}}"#)).unwrap();
+        let (a, b): (serde_json::Value, serde_json::Value) =
+            (super::lean(with("[[64,null],[65,66]]")), super::lean(with("[[64,null],[65,65]]")));
+        assert!(a["surface"]["rows"].is_null() && a["surface"]["x0"] == -8 && a["title"] == "Hill");
+        assert!(a["surface"]["version"].is_string() && a["surface"]["version"] != b["surface"]["version"]);
         std::fs::write(&path, format!(r#"{{"title":"{}"}}"#, "x".repeat(super::STATUS_LIMIT as usize))).unwrap();
         assert!(super::read_status(&path).await.is_none(), "too large to send to every viewer");
     }
