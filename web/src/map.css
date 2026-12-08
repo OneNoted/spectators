@@ -208,6 +208,32 @@ body.side-closed #side {
 .subject-status .who-line strong {
   font-weight: var(--weight-medium);
 }
+#panel .subject-status .recent {
+  display: grid;
+  gap: 2px;
+  margin-top: var(--space-2);
+  padding: 0;
+  list-style: none;
+}
+.recent li {
+  display: flex;
+  gap: var(--space-3);
+  justify-content: space-between;
+  color: var(--text-muted);
+}
+.recent li > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.recent li[data-failed] > :first-child {
+  color: var(--danger-text);
+}
+#card .recent {
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
 #panel .stale {
   color: var(--danger-text);
 }
@@ -564,6 +590,13 @@ body.embed #relief-mode {
   border-radius: 50%;
   background: var(--mark-ink);
   box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--mark-paper) 45%, transparent);
+}
+.key.route::before {
+  width: 0.875rem;
+  height: 0;
+  border: 0;
+  border-top: 3px solid var(--mark-paper);
+  border-radius: 2px;
 }
 .key.design::before {
   width: 0.75rem;

@@ -116,6 +116,11 @@ pub struct MapConfig {
     /// subject is doing, and the boxes it is working in. The map shows it and follows its changes.
     /// Whatever writes the file is yours; the README has its fields.
     pub status: Option<PathBuf>,
+    /// A JSON file that says what each subject is doing right now: its state, the route it is
+    /// following, where it is heading, the area it works in, where it has just been and the last
+    /// things it did. The map draws it and follows the file, about once a second. The README has
+    /// its fields; whatever writes it is yours.
+    pub activity: Option<PathBuf>,
     /// Where a player's head comes from, as a picture: a URL with `{uuid}` in it, such as a skin
     /// renderer's face endpoint. Players and subjects are then drawn with their heads, and creatures
     /// with the face of a skin that looks like their kind (asked for by its texture id where the
@@ -181,6 +186,7 @@ impl Default for MapConfig {
             theme: None,
             viewer: None,
             status: None,
+            activity: None,
             heads: None,
             join_address: None,
         }

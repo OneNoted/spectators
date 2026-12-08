@@ -615,6 +615,9 @@ async fn events(State(a): State<App>) -> impl IntoResponse {
 }
 /// The most a status file may hold: it is sent to every viewer each time it changes.
 const STATUS_LIMIT: u64 = 4 << 20;
+/// The most an activity file may hold: it is sent to every viewer about once a second.
+const ACTIVITY_LIMIT: usize = 256 << 10;
+const ACTIVITY_STALE: Duration = Duration::from_secs(60);
 /// What the site's status file (`[map] status`) says, and when it was written. `None` while
 /// there is no file, or while it isn't a JSON object of a sensible size: a writer may be halfway.
 async fn read_status(path: &std::path::Path) -> Option<(std::time::SystemTime, Value)> {
@@ -637,6 +640,13 @@ fn lean(mut status: Value) -> Value {
 async fn status(State(a): State<App>) -> Reply<Json<Value>> {
     let path = a.map.cfg.status.as_ref().ok_or_else(missing)?;
     Ok(Json(lean(read_status(path).await.ok_or_else(missing)?.1)))
+}
+/// What the subjects are doing right now (`[map] activity`), as the site last wrote it.
+async fn activity(State(a): State<App>) -> Reply<Json<Value>> {
+    let path = a.map.cfg.activity.as_ref().ok_or_else(missing)?;
+    // a file nobody has rewritten for a minute says what they were doing, not what they are
+    let fresh = |written: &std::time::SystemTime| written.elapsed().is_ok_and(|age| age < ACTIVITY_STALE);
+    Ok(Json(read_status(path).await.filter(|(written, v)| fresh(written) && v.to_string().len() <= ACTIVITY_LIMIT).ok_or_else(missing)?.1))
 }
 async fn status_surface(State(a): State<App>) -> Reply<Json<Value>> {
     let path = a.map.cfg.status.as_ref().ok_or_else(missing)?;
@@ -735,6 +745,7 @@ pub(super) fn router(
         .route("/api/info", get(info))
         .route("/api/events", get(events))
         .route("/api/status", get(status))
+        .route("/api/activity", get(activity))
         .route("/api/status/surface", get(status_surface))
         .route("/api/blocks", get(|State(a): State<App>| async move { Json(a.map.blocks.clone()) }))
         .route(
@@ -766,6 +777,7 @@ pub async fn serve(listener: tokio::net::TcpListener, map: Arc<Map>, hub: Arc<Hu
         let mut ticks = 0u64;
         let (mut filed, mut pockets) = (hub.containers.version(), Vec::new());
         let mut reported = None;
+        let mut acted = None;
         loop {
             interval.tick().await;
             // Once a second, whether or not a map is open: who was last seen where is only known
@@ -814,6 +826,16 @@ pub async fn serve(listener: tokio::net::TcpListener, map: Arc<Map>, hub: Arc<Hu
                 if let Some((written, value)) = read_status(path).await.filter(|(written, _)| reported != Some(*written)) {
                     reported = Some(written);
                     send(&map.events, "status", lean(value));
+                }
+            }
+            // what the subjects are doing, when the site rewrote it (twice a second at most)
+            if let Some(path) = map.cfg.activity.as_ref().filter(|_| ticks.is_multiple_of(5) && map.events.receiver_count() > 0) {
+                if let Some((written, value)) = read_status(path).await.filter(|(written, _)| acted != Some(*written)) {
+                    acted = Some(written);
+                    let text = value.to_string();
+                    if text.len() <= ACTIVITY_LIMIT {
+                        let _ = map.events.send(("activity", text.into()));
+                    }
                 }
             }
             // open maps hear about lost archive writes as they happen (new ones read /api/info)

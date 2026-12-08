@@ -1,3 +1,5 @@
+import { chip, doingDetails, type Doing } from "./activity";
+
 // The project panel: what a site says is going on in the world (the `status` file named in the
 // configuration). The map only draws it; where the numbers come from is the site's business.
 
@@ -131,9 +133,11 @@ export function meter(p: NonNullable<Status["progress"]>, s: number): HTMLElemen
 const ago = (seconds: number): string => (seconds < 90 ? "just now" : seconds < 5400 ? `${Math.round(seconds / 60)} min ago` : `${Math.round(seconds / 3600)} h ago`);
 
 /** The panel's contents. `go` is called with a subject's name when its row is pressed. */
-export function projectPanel(status: Status | null, now: number, go: (name: string) => void): Node[] {
-  if (!status) return [el("p", { textContent: "Nothing to report yet." })];
+export function projectPanel(status: Status | null, now: number, go: (name: string) => void, doing: Doing[] = []): Node[] {
+  if (!status && !doing.length) return [el("p", { textContent: "Nothing to report yet." })];
   const out: Node[] = [];
+  const acts = new Map(doing.map((d) => [d.name.toLowerCase(), d]));
+  status ??= {};
   if (status.title) out.push(el("h2", { textContent: status.title }));
   if (status.summary) out.push(el("p", { className: "muted", textContent: status.summary }));
   const s = share(status.progress);
@@ -141,12 +145,22 @@ export function projectPanel(status: Status | null, now: number, go: (name: stri
   for (const part of [figures(status.numbers), spark(status.history)]) if (part) out.push(part);
   for (const subject of status.subjects ?? []) {
     if (!subject?.name) continue;
-    const head = el("button", { type: "button", className: "who-line", title: `Show ${subject.name} on the map` }, [el("strong", { textContent: subject.name }), el("span", { className: "muted", textContent: subject.doing ?? "" })]);
+    // what it is doing this second, when the site says so; else what the report said
+    const act = acts.get(subject.name.toLowerCase());
+    acts.delete(subject.name.toLowerCase());
+    const head = el("button", { type: "button", className: "who-line", title: `Show ${subject.name} on the map` }, [el("strong", { textContent: subject.name }), act ? chip(act) : el("span", { className: "muted", textContent: subject.doing ?? "" })]);
     head.onclick = () => go(subject.name);
     const card = el("section", { className: "subject-status" }, [head]);
-    if (subject.detail) card.append(el("p", { className: "small muted", textContent: subject.detail }));
+    if (act) card.append(...doingDetails(act));
+    else if (subject.detail) card.append(el("p", { className: "small muted", textContent: subject.detail }));
     for (const part of [figures(subject.numbers), spark(subject.history)]) if (part) card.append(part);
     out.push(card);
+  }
+  // subjects the project's report doesn't name
+  for (const act of acts.values()) {
+    const head = el("button", { type: "button", className: "who-line", title: `Show ${act.name} on the map` }, [el("strong", { textContent: act.name }), chip(act)]);
+    head.onclick = () => go(act.name);
+    out.push(el("section", { className: "subject-status" }, [head, ...doingDetails(act)]));
   }
   if (status.updated) {
     const age = now - status.updated;
