@@ -141,6 +141,11 @@ export interface Carried {
   items: [string, number][];
 }
 
+/** Whether the page hears the server: live, or silent for too long (and whether the device says it is offline). */
+export type Link = "live" | "lost" | "offline";
+/** Silence that means the connection is dead: the server says something every two seconds. */
+const SILENCE = 6000;
+
 export class Api {
   constructor(
     private base = "",
@@ -205,25 +210,77 @@ export class Api {
     archive(e: ArchiveHealth): void;
     status(s: Status): void;
     resync(): void;
-  }): EventSource {
-    const es = new EventSource(this.base + "/api/events");
-    es.addEventListener("subjects", (e) => on.subjects(JSON.parse((e as MessageEvent<string>).data) as Subject[]));
-    es.addEventListener("entities", (e) => on.entities(JSON.parse((e as MessageEvent<string>).data) as EntityDelta));
-    es.addEventListener("tiles", (e) => on.tiles(JSON.parse((e as MessageEvent<string>).data)));
-    es.addEventListener("chunk", (e) => on.chunk(JSON.parse((e as MessageEvent<string>).data)));
-    es.addEventListener("markers", (e) => on.markers(JSON.parse((e as MessageEvent<string>).data)));
-    es.addEventListener("containers", () => on.containers());
-    es.addEventListener("carried", (e) => on.carried(JSON.parse((e as MessageEvent<string>).data) as Carried[]));
-    es.addEventListener("archive", (e) => on.archive(JSON.parse((e as MessageEvent<string>).data)));
-    es.addEventListener("status", (e) => on.status(JSON.parse((e as MessageEvent<string>).data) as Status));
-    // we fell behind (or the connection dropped and came back): some updates were missed
-    es.addEventListener("resync", () => on.resync());
-    let opened = false;
-    es.addEventListener("open", () => {
-      on.entities(null);
-      if (opened) on.resync();
-      opened = true;
-    });
-    return es;
+    /** Once a second: whether the stream is alive, and how long ago (ms) anything was last heard. */
+    link?(state: Link, silent: number): void;
+  }): { close(): void } {
+    // An EventSource gives up for good when a reconnect is answered with anything but a stream
+    // (the server restarting behind a proxy, a sign-in that ran out), and a phone may put the
+    // connection to sleep without a word. So the page keeps its own watch: the server says
+    // something at least every two seconds, and silence means a new connection.
+    let es: EventSource | null = null;
+    let [heard, opened, wait, timer, closed] = [performance.now(), false, 500, 0, false];
+    const said = <T>(f: (v: T) => void) => (e: Event): void => {
+      heard = performance.now();
+      const data = (e as MessageEvent<string>).data;
+      f(data ? (JSON.parse(data) as T) : (undefined as T));
+    };
+    const connect = (): void => {
+      clearTimeout(timer);
+      es?.close();
+      if (closed) return;
+      const next = (es = new EventSource(this.base + "/api/events"));
+      next.addEventListener("subjects", said<Subject[]>(on.subjects));
+      next.addEventListener("entities", said<EntityDelta>(on.entities));
+      next.addEventListener("tiles", said(on.tiles));
+      next.addEventListener("chunk", said(on.chunk));
+      next.addEventListener("markers", said(on.markers));
+      next.addEventListener("containers", said(() => on.containers()));
+      next.addEventListener("carried", said<Carried[]>(on.carried));
+      next.addEventListener("archive", said<ArchiveHealth>(on.archive));
+      next.addEventListener("status", said<Status>(on.status));
+      next.addEventListener("beat", said(() => {}));
+      // we fell behind (or the connection dropped and came back): some updates were missed
+      next.addEventListener("resync", said(() => on.resync()));
+      next.addEventListener("open", () => {
+        heard = performance.now();
+        wait = 500;
+        on.entities(null);
+        if (opened) on.resync();
+        opened = true;
+      });
+      next.addEventListener("error", () => {
+        // the browser retries by itself unless it has given up
+        if (next === es && next.readyState === EventSource.CLOSED) again();
+      });
+    };
+    const again = (): void => {
+      clearTimeout(timer);
+      timer = window.setTimeout(connect, wait);
+      wait = Math.min(wait * 2, 5000);
+    };
+    const silent = (): number => performance.now() - heard;
+    const watch = window.setInterval(() => {
+      if (silent() > SILENCE && !timer) connect(), (timer = window.setTimeout(() => (timer = 0), wait)), (wait = Math.min(wait * 2, 5000));
+      on.link?.(silent() < 3500 ? "live" : navigator.onLine === false ? "offline" : "lost", silent());
+    }, 1000);
+    // back from sleep, another tab or a dead spot: don't wait for the watch
+    const back = (): void => {
+      if (document.visibilityState === "visible" && silent() > 2500) connect();
+    };
+    document.addEventListener("visibilitychange", back);
+    window.addEventListener("online", back);
+    window.addEventListener("pageshow", back);
+    connect();
+    return {
+      close() {
+        closed = true;
+        clearInterval(watch);
+        clearTimeout(timer);
+        document.removeEventListener("visibilitychange", back);
+        window.removeEventListener("online", back);
+        window.removeEventListener("pageshow", back);
+        es?.close();
+      },
+    };
   }
 }

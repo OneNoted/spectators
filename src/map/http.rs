@@ -579,6 +579,9 @@ async fn events(State(a): State<App>) -> impl IntoResponse {
         let mut previous = Vec::new();
         let mut told = live::Told::default();
         let mut fresh = true; // a new viewer hears the whole scene
+        // A word every two seconds whatever else is said: a page that hears nothing for a few
+        // seconds knows the connection is dead, however alive it looks, and opens another.
+        let mut beat = tokio::time::interval(Duration::from_secs(2));
         loop {
             let values = pose.borrow_and_update().clone();
             if values != previous && values.iter().any(Option::is_some) {
@@ -598,6 +601,7 @@ async fn events(State(a): State<App>) -> impl IntoResponse {
                 }
             }
             tokio::select!{
+            _=beat.tick()=>yield Ok(SseEvent::default().event("beat").data(json!({"t":crate::terrain::unix_millis()}).to_string())),
             changed=pose.changed()=>{ if changed.is_err(){break} }
             changed=scene.changed()=>{ if changed.is_err(){break} fresh = true; }
             result=updates.recv()=>match result{
@@ -752,7 +756,8 @@ pub async fn serve(listener: tokio::net::TcpListener, map: Arc<Map>, hub: Arc<Hu
     let (scene, scenes) = watch::channel(Arc::new(live::Scene::new()));
     let app = router(map.clone(), hub.clone(), rx, scenes);
     let poll = async move {
-        let mut interval = tokio::time::interval(Duration::from_millis(250));
+        // ten times a second: where the subjects are is told as often
+        let mut interval = tokio::time::interval(Duration::from_millis(100));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut health = map.archive_health();
         let mut tracker = live::Tracker::default();
@@ -764,7 +769,7 @@ pub async fn serve(listener: tokio::net::TcpListener, map: Arc<Map>, hub: Arc<Hu
             // Once a second, whether or not a map is open: who was last seen where is only known
             // if someone was keeping track when they left.
             ticks += 1;
-            if ticks.is_multiple_of(4) {
+            if ticks.is_multiple_of(10) {
                 let next = tracker.scene(&hub, now());
                 // where the animals are, for later; written down once a minute
                 let watchers: Vec<_> = hub
@@ -778,7 +783,7 @@ pub async fn serve(listener: tokio::net::TcpListener, map: Arc<Map>, hub: Arc<Hu
                     .collect();
                 let mut herds = map.herds.lock().unwrap();
                 herds.note(&next, &watchers, now());
-                if ticks.is_multiple_of(240) {
+                if ticks.is_multiple_of(600) {
                     herds.save();
                 }
                 drop(herds);
@@ -790,12 +795,12 @@ pub async fn serve(listener: tokio::net::TcpListener, map: Arc<Map>, hub: Arc<Hu
                     changed
                 });
             }
-            if ticks.is_multiple_of(4) && hub.containers.version() != filed {
+            if ticks.is_multiple_of(10) && hub.containers.version() != filed {
                 filed = hub.containers.version();
                 send(&map.events, "containers", json!({}));
             }
             // what the subjects carry changes with every block they mine: every other second will do
-            if ticks.is_multiple_of(8) && map.events.receiver_count() > 0 {
+            if ticks.is_multiple_of(20) && map.events.receiver_count() > 0 {
                 let now = carrying(&hub);
                 if now != pockets {
                     send(&map.events, "carried", Value::Array(now.clone()));
@@ -803,7 +808,7 @@ pub async fn serve(listener: tokio::net::TcpListener, map: Arc<Map>, hub: Arc<Hu
                 }
             }
             // the site's status file, when it was rewritten (new maps read /api/status)
-            if let Some(path) = map.cfg.status.as_ref().filter(|_| ticks.is_multiple_of(4) && map.events.receiver_count() > 0) {
+            if let Some(path) = map.cfg.status.as_ref().filter(|_| ticks.is_multiple_of(10) && map.events.receiver_count() > 0) {
                 if let Some((written, value)) = read_status(path).await.filter(|(written, _)| reported != Some(*written)) {
                     reported = Some(written);
                     send(&map.events, "status", lean(value));

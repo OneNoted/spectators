@@ -112,3 +112,31 @@ export class Entities {
     return [0, 1, 2].map((i) => t.from[i]! + (t.to[i]! - t.from[i]!) * k) as Point;
   }
 }
+
+/** Where someone is shown between two reports of where they are: gliding from the one to the
+ * other, turning the short way, so ten reports a second read as walking and not as hops. */
+export class Glides {
+  private all = new Map<string, { from: number[]; to: number[]; since: number }>();
+  /** How long a glide takes: a little more than the time between two reports. */
+  constructor(private span = 140) {}
+  /** A report: `[x, y, z, yaw in degrees]`. Far jumps (a teleport, another dimension) aren't glided. */
+  set(key: string, to: [number, number, number, number], now: number): void {
+    const here = this.at(key, now);
+    const far = !here || Math.hypot(to[0] - here[0], to[1] - here[1], to[2] - here[2]) > 12;
+    this.all.set(key, { from: far ? to : here, to, since: now });
+  }
+  at(key: string, now: number): [number, number, number, number] | null {
+    const g = this.all.get(key);
+    if (!g) return null;
+    const k = Math.min(1, Math.max(0, (now - g.since) / this.span));
+    const turn = ((((g.to[3]! - g.from[3]!) % 360) + 540) % 360) - 180;
+    return [g.from[0]! + (g.to[0]! - g.from[0]!) * k, g.from[1]! + (g.to[1]! - g.from[1]!) * k, g.from[2]! + (g.to[2]! - g.from[2]!) * k, g.from[3]! + turn * k];
+  }
+  moving(now: number): boolean {
+    for (const g of this.all.values()) if (now - g.since < this.span) return true;
+    return false;
+  }
+  keep(keys: Set<string>): void {
+    for (const k of this.all.keys()) if (!keys.has(k)) this.all.delete(k);
+  }
+}

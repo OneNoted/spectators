@@ -69,3 +69,18 @@ test("players in view come before those last seen, the most recent first", () =>
   expect(e.apply({ add: [], move: [], gone: [2] }, 20)).toBe(false);
   expect(e.apply({ add: [], move: [], gone: [1] }, 20)).toBe(true);
 });
+
+test("someone watched glides between two reports and turns the short way", () => {
+  const { Glides } = require("../src/entities") as typeof import("../src/entities");
+  const g = new Glides(100);
+  g.set("bot-a", [0, 64, 0, 350], 0);
+  expect(g.at("bot-a", 0)).toEqual([0, 64, 0, 350]);
+  g.set("bot-a", [2, 64, 0, 10], 1000);
+  expect(g.at("bot-a", 1050)).toEqual([1, 64, 0, 360]); // halfway, through north and not back round
+  expect(g.moving(1050) && !g.moving(1200)).toBe(true);
+  expect(g.at("bot-a", 5000)).toEqual([2, 64, 0, 370]);
+  // a teleport is not walked
+  g.set("bot-a", [500, 64, 0, 0], 6000);
+  expect(g.at("bot-a", 6001)![0]).toBe(500);
+  expect(g.at("nobody", 0)).toBeNull();
+});
