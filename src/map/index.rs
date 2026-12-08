@@ -520,7 +520,9 @@ impl Index {
             // their zoomed-out parents within five, so the map keeps up with what is happening. A flood of them (a tap replaying its
             // session, a reindex) is published in larger, rarer batches: each is a file to
             // compress and sync.
-            let few = self.tiles.backlog() <= QUICK_TILES;
+            // (Tiles that only wait for their parents don't count: around a corner where four
+            // tiles meet there are always that many.)
+            let few = self.tiles.unwritten() <= QUICK_TILES;
             if last_tile.elapsed() >= if few { QUICK } else { Duration::from_secs(5) } {
                 self.tiles.flush(&self.db, &mut self.metrics)?;
                 last_tile = Instant::now();
