@@ -142,6 +142,10 @@ impl Tiles {
     pub fn pending(&self) -> usize {
         self.pending.len()
     }
+    /// Close-up tiles that changed and aren't on disk yet.
+    pub fn unwritten(&self) -> usize {
+        self.staged.len() + self.cache.values().filter(|e| e.dirty).count()
+    }
     pub fn backlog(&self) -> usize {
         self.staged.len() + self.pending.len() + self.cache.values().filter(|e| e.dirty).count()
     }
