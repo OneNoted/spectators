@@ -9,6 +9,7 @@ import { mobSkin } from "./mobs";
 import { glyphPath, headUrl, label, Overlay, restyle, sealColour, useHeads, type Hit } from "./overlay";
 import { designPixels, percent, projectPanel, rgb, share, type Status, type Surface } from "./project";
 import { FLY_SPEED, FlyKeys, flown, keyField, typing } from "./fly";
+import { useItems } from "./icons";
 import { behind, eye, NO_TARGET, pan, project, Relief, towards, type Orbit, type Region, type ReliefMode } from "./relief";
 import { describeLight, TileStore, UNKNOWN } from "./tiles";
 
@@ -1603,6 +1604,7 @@ async function start(): Promise<void> {
     return;
   }
   useHeads(info.heads, invalidate);
+  useItems(info.items);
   // the key in the layers shows a face where the map does
   for (const [row, kind] of [
     ["monster", "zombie"],

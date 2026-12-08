@@ -98,6 +98,11 @@ listen = "127.0.0.1:25568"
 # from it too, from a skin that looks like their kind, if it takes a skin's texture id in place of
 # a uuid (NMSR does).
 # heads = "https://nmsr.example.org/face/{uuid}?width=64"
+
+# Show what a subject holds and carries as pictures: a URL with {name} where the item's name goes
+# (diamond_pickaxe). spectators ships no pictures of the game's items; put your own in the theme
+# folder, or point at a server that has them.
+# items = "theme/items/{name}.png"
 # The address spectators join in Minecraft. With it set, the map tells its visitors how to watch
 # from the game. Leave it out if the map's visitors shouldn't be pointed at the cam.
 # join_address = "cam.example.org"

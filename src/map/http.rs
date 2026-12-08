@@ -657,6 +657,13 @@ async fn status_surface(State(a): State<App>) -> Reply<Json<Value>> {
 /// A file of the site's own theme (`[map] theme`): its stylesheet, and the fonts and images beside
 /// it. Without a theme the stylesheet is empty, so the page can always ask for it.
 async fn theme(State(a): State<App>, Path(file): Path<String>) -> Reply<Response> {
+    theme_file(&a, None, file).await
+}
+/// A file one folder down in the theme (`theme/items/stick.png`): pictures a theme brings along.
+async fn theme_in(State(a): State<App>, Path((folder, file)): Path<(String, String)>) -> Reply<Response> {
+    theme_file(&a, Some(folder), file).await
+}
+async fn theme_file(a: &App, folder: Option<String>, file: String) -> Reply<Response> {
     let mime = match file.rsplit_once('.').map(|(_, extension)| extension) {
         Some("css") => "text/css",
         Some("woff2") => "font/woff2",
@@ -665,15 +672,17 @@ async fn theme(State(a): State<App>, Path(file): Path<String>) -> Reply<Response
         _ => return Err(missing().into()),
     };
     // one plain file name: nothing that could lead out of the folder
-    let plain = !file.starts_with('.') && file.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    let plain = |name: &str| !name.starts_with('.') && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    let plain = plain(&file) && folder.as_deref().is_none_or(|f| plain(f) && !f.contains('.'));
     let body = match a.map.cfg.theme.as_ref().filter(|_| plain) {
-        Some(dir) => tokio::fs::read(dir.join(&file)).await.map_err(|_| missing())?,
-        None if file == "theme.css" => Vec::new(),
+        Some(dir) => tokio::fs::read(folder.iter().fold(dir.clone(), |d, f| d.join(f)).join(&file)).await.map_err(|_| missing())?,
+        None if file == "theme.css" && folder.is_none() => Vec::new(),
         None => return Err(missing().into()),
     };
     let mut r = body.into_response();
     r.headers_mut().insert(header::CONTENT_TYPE, mime.parse().unwrap());
-    r.headers_mut().insert(header::CACHE_CONTROL, "no-cache".parse().unwrap());
+    // the stylesheet and its fonts are asked for again each time; a folder of pictures (hundreds of them) is kept for a day
+    r.headers_mut().insert(header::CACHE_CONTROL, if folder.is_some() { "max-age=86400" } else { "no-cache" }.parse().unwrap());
     Ok(r)
 }
 
@@ -738,6 +747,7 @@ pub(super) fn router(
         .route("/map.js", get(asset))
         .route("/map.css", get(asset))
         .route("/theme/{file}", get(theme))
+        .route("/theme/{folder}/{file}", get(theme_in))
         .route("/view/", get(viewer))
         .route("/view/{*file}", get(viewer))
         .route("/api/view/{feed}", get(follow))

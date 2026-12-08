@@ -45,6 +45,8 @@ export interface Info {
   heads: string | null;
   /** Whether the site reports on a project (`/api/status`). */
   status?: boolean;
+  /** Where pictures of the game's items are, with `{name}` in it, if the site has them. */
+  items?: string | null;
   /** Whether it says what the subjects are doing (`/api/activity`). */
   activity?: boolean;
   /** Whether the site has a 3D viewer of its own (`view/#<subject>`, see the README). */
