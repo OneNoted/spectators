@@ -123,6 +123,15 @@ export interface Stored {
   /** What is inside the shulker boxes and bundles among them. */
   packed: [string, number][];
 }
+/** Animals of one kind as a feed last saw them together. */
+export interface Herd {
+  dimension: string;
+  kind: string;
+  at: [x: number, y: number, z: number];
+  count: number;
+  /** Unix seconds. */
+  seen: number;
+}
 /** What a subject has on it right now. */
 export interface Carried {
   name: string;
@@ -174,6 +183,7 @@ export class Api {
   explore = (world: string, dim: string, set: string, near: [number, number], limit = 30) =>
     this.json<Grid>(`${this.dim(world, dim)}/explore?set=${encodeURIComponent(set)}&near=${Math.round(near[0])},${Math.round(near[1])}&limit=${limit}`);
   markers = (world: string, dim: string) => this.json<Marker[]>(`${this.dim(world, dim)}/markers`);
+  herds = (world: string) => this.json<Herd[]>(`/api/w/${encodeURIComponent(world)}/herds`);
   containers = (world: string) => this.json<Stored[]>(`/api/w/${encodeURIComponent(world)}/containers`);
   carried = (world: string) => this.json<Carried[]>(`/api/w/${encodeURIComponent(world)}/carried`);
   addMarker = (world: string, dim: string, m: MarkerDraft) =>
