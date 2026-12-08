@@ -8,7 +8,8 @@ import { Renderer, type GpuTile, type Layer } from "./gl";
 import { mobSkin } from "./mobs";
 import { glyphPath, headUrl, label, Overlay, restyle, sealColour, useHeads, type Hit } from "./overlay";
 import { designPixels, percent, projectPanel, rgb, share, type Status, type Surface } from "./project";
-import { behind, NO_TARGET, pan, project, Relief, towards, type Orbit, type Region, type ReliefMode } from "./relief";
+import { FLY_SPEED, FlyKeys, flown, keyField, typing } from "./fly";
+import { behind, eye, NO_TARGET, pan, project, Relief, towards, type Orbit, type Region, type ReliefMode } from "./relief";
 import { describeLight, TileStore, UNKNOWN } from "./tiles";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -129,8 +130,9 @@ let showAreas = true;
 let activity: Activity | null = null;
 let activityWords = "";
 let activityHeard = 0;
-/** After this long without a word, what the subjects were doing is no longer what they are doing. */
-const ACTIVITY_STALE_MS = 60_000;
+/** After this long without a word, what the subjects were doing is no longer what they are doing:
+ * the writer says it again every second, so a few missed are a writer or a line that went quiet. */
+const ACTIVITY_STALE_MS = 4_000;
 let showRoutes = true;
 const doingHere = (): Doing[] => (activity?.subjects ?? []).filter((d) => d?.name && (!d.world || d.world === world?.id) && (!d.dimension || d.dimension.replace(/[:/]/g, "_") === dim));
 const doingOf = (name: string): Doing | undefined => (activity?.subjects ?? []).find((d) => d?.name?.toLowerCase() === name.toLowerCase());
@@ -197,11 +199,20 @@ const shown = (list: Subject[], t: number): Subject[] =>
     const at = glides.at(s.name, t);
     return at ? { ...s, x: at[0], y: at[1], z: at[2], yaw: at[3] } : s;
   });
+/** Where a subject's marker is right now, if it has one here: its lines start and end there. */
+function standing(name: string, t: number): [number, number, number] | null {
+  const s = subjects.find((s) => s.live && s.name.toLowerCase() === name.toLowerCase() && s.world === world?.id && s.dimension === dim);
+  if (!s) return null;
+  const at = glides.at(s.name, t);
+  return at ? [at[0], at[1], at[2]] : [s.x, s.y, s.z];
+}
 function frame(): void {
   requestAnimationFrame(frame);
   // While someone moves, only the overlay is redrawn, twenty times a second, and once more after
   // the last of them has arrived. The terrain under it stays as it was drawn.
   const t = performance.now();
+  if (keys.moving && !dialog.open) keyStep(t);
+  else keyed = 0;
   const moving = entities.moving(t) || glides.moving(t);
   gliding ||= moving;
   if (!dirty && !overlayDirty && !(gliding && t - drawn >= 33)) return;
@@ -230,7 +241,7 @@ function frame(): void {
     subjects: shown(subjects.filter((s) => s.world === world?.id && s.dimension === dim), t),
     entities: world ? entities.in(world.id, dim, t).filter(wanted) : [],
     below,
-    strokes: showRoutes ? doingHere().flatMap((d) => strokes(d, (x, _y, z) => toScreen(camera, size, x, z), () => 0)) : [],
+    strokes: showRoutes ? doingHere().flatMap((d) => strokes(d, (x, _y, z) => toScreen(camera, size, x, z), () => 0, standing(d.name, t))) : [],
     design: showDesign && designImage && surface && sameDimension(surface.dimension) && (!surface.world || surface.world === world?.id) ? { image: designImage, x0: surface.x0, z0: surface.z0 } : null,
     areas: showAreas && world ? (status?.areas ?? []).filter((a) => Array.isArray(a?.box) && a.box.length === 4 && (!a.world || a.world === world!.id) && (!a.dimension || a.dimension.replace(/[:/]/g, "_") === dim)) : [],
     containers: showContainers ? stored.filter((c) => !c.owner && c.dimension === dim) : [],
@@ -271,6 +282,15 @@ let reliefView: Float32Array | null = null;
 let lookY = 64;
 /** While following someone: how far the viewer has turned the eye from straight behind them. */
 let followTurn = 0;
+/** The keys that move the camera, on the flat map and in 3D. */
+const keys = new FlyKeys();
+/** Where the keyboard is while the map is steered with a mouse (see `keyField`). */
+const keyTrap = keyField(mapEl);
+const steer = (): void => keyTrap.focus({ preventScroll: true });
+/** When the keys last moved the camera, to know how long ago that was. */
+let keyed = 0;
+/** In 3D: the eye has been flown, so its height is its own and no longer the ground's under it. */
+let flying = false;
 let followKey = "";
 
 /** A colour of the page's styles as the shader wants it. */
@@ -348,7 +368,7 @@ function buildRegion(n: number): Region {
     (surface.colours ?? []).slice(0, 256).forEach((c, i) => colours.set([...rgb(c), 255], i * 4));
   }
   const centre = ((n / 2) * n + n / 2) * 4;
-  if (cells[centre] !== UNKNOWN && !following()) {
+  if (cells[centre] !== UNKNOWN && !following() && !flying) {
     const h = (cells[centre + 1]! << 16) >> 16;
     lookY += (h - lookY) * (region ? 0.25 : 1);
   }
@@ -453,7 +473,7 @@ function drawRelief(t: number, dpr: number): void {
   }
   // routes and work areas lie on the land: each point at its own height
   const lines = showRoutes
-    ? doingHere().flatMap((d) => strokes(d, (x, y, z) => project(view, size, x - camera.x, y - lookY, z - camera.z), (x, z) => heightAt(x, z) ?? lookY))
+    ? doingHere().flatMap((d) => strokes(d, (x, y, z) => project(view, size, x - camera.x, y - lookY, z - camera.z), (x, z) => heightAt(x, z) ?? lookY, standing(d.name, t)))
     : [];
   overlay.marks(size, dpr, lines, marks);
   // Tiles arrive one by one and blocks change: the land is taken in again a little later, not
@@ -484,6 +504,10 @@ function setView3d(on: boolean): void {
     }
   }
   view3d = on;
+  flying = false;
+  if (!on && document.pointerLockElement === mapEl) document.exitPointerLock();
+  if (on) flyHint();
+  if (on && matchMedia("(pointer: fine)").matches) steer();
   document.body.classList.toggle("relief", on);
   $("relief").hidden = !on;
   $("terrain").hidden = on;
@@ -512,6 +536,74 @@ function turnRelief(dx: number, dy: number, moving: boolean): void {
     if (following()) followTurn -= dx * 0.006;
     orbit = { ...orbit, yaw: orbit.yaw - dx * 0.006, pitch: Math.min(1.5, Math.max(0.12, orbit.pitch + dy * 0.005)) };
     invalidate();
+  }
+}
+/** The eye starts to fly. From far above the land the game's pace looks like standing still, so
+ * the speed starts in a gear that suits the distance; from there on it is the wheel's. */
+function takeOff(): void {
+  if (flying) return;
+  flying = true;
+  keys.gear = Math.min(8, Math.max(1, Math.round(orbit.distance / 60)));
+}
+/** Look around from where the eye is, as a captured mouse does: the eye stays, the point looked at swings. */
+function lookRelief(dx: number, dy: number): void {
+  if (following()) setFollow(false);
+  takeOff();
+  const [ex, ey, ez] = eye(orbit);
+  const from = [camera.x + ex, lookY + ey, camera.z + ez] as const;
+  // looked at from close by: the land that is loaded is the land around the point looked at
+  orbit = { yaw: orbit.yaw + dx * 0.0025, pitch: Math.min(1.5, Math.max(-1.5, orbit.pitch + dy * 0.0025)), distance: Math.min(orbit.distance, 72) };
+  const [nx, ny, nz] = eye(orbit);
+  lookY = from[1] - ny;
+  setCamera({ ...camera, x: from[0] - nx, z: from[2] - nz });
+}
+/** The held keys move the camera: over the flat map, or flying as a spectator does in the game. */
+function keyStep(t: number): void {
+  const dt = keyed ? Math.min((t - keyed) / 1000, 0.1) : 1 / 60;
+  keyed = t;
+  const a = keys.axes(true);
+  if (!view3d) {
+    if (!a.ahead && !a.side) return;
+    const [dx, , dz] = flown({ ...a, rise: 0 }, 0, (keys.speed(1) * 900) / camera.scale, dt);
+    return setCamera({ ...camera, x: camera.x + dx, z: camera.z + dz });
+  }
+  if (following()) setFollow(false);
+  takeOff();
+  const [dx, dy, dz] = flown(a, orbit.yaw, keys.speed(FLY_SPEED), dt);
+  lookY += dy;
+  setCamera({ ...camera, x: camera.x + dx, z: camera.z + dz });
+}
+/** Say the flying speed for a moment after the wheel changed it. */
+let speedShown = 0;
+function flySpeed(): void {
+  const says = $("fly-speed");
+  says.textContent = `Speed ${keys.gear >= 10 ? Math.round(keys.gear) : keys.gear.toFixed(1)}×`;
+  says.hidden = false;
+  clearTimeout(speedShown);
+  speedShown = window.setTimeout(() => (says.hidden = true), 1200);
+}
+/** The keys, said once to someone with a keyboard; it goes away when they fly or after a while. */
+let hinted = false;
+function flyHint(): void {
+  const hint = $("fly-hint");
+  let seen = false;
+  try {
+    seen = localStorage.getItem("spectators.flyhint") === "seen";
+  } catch {
+    // a browser that keeps nothing: said once a visit
+  }
+  if (hinted || seen || embedded || !matchMedia("(pointer: fine)").matches) return;
+  hinted = true;
+  hint.hidden = false;
+  window.setTimeout(() => (hint.hidden = true), 12_000);
+}
+function flyHintSeen(): void {
+  if ($("fly-hint").hidden) return;
+  $("fly-hint").hidden = true;
+  try {
+    localStorage.setItem("spectators.flyhint", "seen");
+  } catch {
+    // nothing kept
   }
 }
 function zoomRelief(factor: number): void {
@@ -1162,6 +1254,11 @@ const local = (e: { clientX: number; clientY: number }): [number, number] => {
 
 mapEl.addEventListener("pointerdown", (e) => {
   if (e.button === 2) return;
+  // a mouse on the map means a keyboard beside it: the keys are the camera's from here on
+  if (e.pointerType === "mouse") {
+    e.preventDefault();
+    steer();
+  }
   mapEl.setPointerCapture(e.pointerId);
   const [x, y] = local(e);
   pointers.set(e.pointerId, { x, y });
@@ -1178,6 +1275,10 @@ mapEl.addEventListener("pointerdown", (e) => {
 mapEl.addEventListener("pointermove", (e) => {
   const [x, y] = local(e);
   const p = pointers.get(e.pointerId);
+  if (view3d && document.pointerLockElement === mapEl) {
+    if (e.movementX || e.movementY) lookRelief(e.movementX, e.movementY);
+    return;
+  }
   if (p && drag && view3d) {
     const [dx, dy] = [x - p.x, y - p.y];
     drag.moved += Math.abs(dx) + Math.abs(dy);
@@ -1225,7 +1326,14 @@ const release = (e: PointerEvent): void => {
   pointers.delete(e.pointerId);
   clearTimeout(hold);
   if (pointers.size === 0 && drag) {
-    if (drag.moved <= 3 && menu.hidden) select(overlay.pick(x, y));
+    if (drag.moved <= 3 && menu.hidden) {
+      const hit = overlay.pick(x, y);
+      // a click on the land itself takes the mouse, as the game does: move it to look around, Esc gives it back
+      if (view3d && !hit && e.pointerType === "mouse" && e.type === "pointerup" && document.pointerLockElement !== mapEl) {
+        void Promise.resolve(mapEl.requestPointerLock()).catch(() => {});
+        flyHintSeen();
+      } else if (document.pointerLockElement !== mapEl) select(hit);
+    }
     drag = null;
     mapEl.classList.remove("dragging");
   }
@@ -1242,6 +1350,11 @@ mapEl.addEventListener(
     e.preventDefault();
     const [x, y] = local(e);
     const step = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaY;
+    // while flying the wheel is the speed, as in the game; otherwise it is the distance
+    if (view3d && (document.pointerLockElement === mapEl || keys.moving)) {
+      keys.wheel(step);
+      return flySpeed();
+    }
     if (view3d) return zoomRelief(Math.exp(-step * (e.ctrlKey ? 0.01 : 0.0018)));
     setCamera(zoomAt(camera, size, x, y, Math.exp(-step * (e.ctrlKey ? 0.01 : 0.0018))), { keepFollow: follow });
     closeCard();
@@ -1259,16 +1372,39 @@ mapEl.addEventListener("contextmenu", (e) => {
   const [x, y] = local(e);
   openMenu(x, y);
 });
+// The camera's keys work wherever the keyboard is, unless something is being typed: W A S D and
+// the arrows move, + and - zoom, and in 3D Space and Shift rise and sink.
+document.addEventListener("keydown", (e) => {
+  if (typing(e.target) || dialog.open || e.altKey || e.metaKey) return;
+  // with Ctrl held a key is the browser's (Ctrl+W closes the tab), unless the keyboard is ours in full screen
+  if (e.ctrlKey && !keys.ctrlSafe) return;
+  const zoom = e.key === "+" || e.key === "=" ? 1.5 : e.key === "-" ? 1 / 1.5 : 0;
+  if (zoom) {
+    e.preventDefault();
+    return view3d ? zoomRelief(zoom) : setCamera(zoomAt(camera, size, size.w / 2, size.h / 2, zoom), { keepFollow: follow });
+  }
+  const rise = e.code === "Space" || e.code.startsWith("Shift");
+  // Space presses the button it is on; on the flat map there is no up or down
+  if (rise && (!view3d || (e.code === "Space" && (e.target as HTMLElement).closest?.("button, a, label, summary")))) return;
+  if (keys.down(e.code, performance.now(), e.repeat)) {
+    e.preventDefault();
+    if (view3d) flyHintSeen();
+    invalidate();
+  }
+});
+document.addEventListener("keyup", (e) => keys.up(e.code));
+window.addEventListener("blur", () => keys.clear());
+// In full screen a page may keep the keyboard to itself (where the browser can): then Ctrl is the sprint key it is in the game.
+document.addEventListener("fullscreenchange", () => {
+  const board = (navigator as unknown as { keyboard?: { lock?(): Promise<void>; unlock?(): void } }).keyboard;
+  if (document.fullscreenElement && board?.lock) void board.lock().then(() => (keys.ctrlSafe = true), () => {});
+  else {
+    keys.ctrlSafe = false;
+    board?.unlock?.();
+  }
+});
 mapEl.addEventListener("keydown", (e) => {
-  const pan = 80 / camera.scale;
   const moves: Record<string, () => void> = {
-    ArrowLeft: () => setCamera({ ...camera, x: camera.x - pan }),
-    ArrowRight: () => setCamera({ ...camera, x: camera.x + pan }),
-    ArrowUp: () => setCamera({ ...camera, z: camera.z - pan }),
-    ArrowDown: () => setCamera({ ...camera, z: camera.z + pan }),
-    "+": () => setCamera(zoomAt(camera, size, size.w / 2, size.h / 2, 1.5), { keepFollow: follow }),
-    "=": () => setCamera(zoomAt(camera, size, size.w / 2, size.h / 2, 1.5), { keepFollow: follow }),
-    "-": () => setCamera(zoomAt(camera, size, size.w / 2, size.h / 2, 1 / 1.5), { keepFollow: follow }),
     "0": fit,
     Escape: () => {
       select(null);
@@ -1596,7 +1732,7 @@ async function start(): Promise<void> {
   // a writer that went quiet: its routes leave the map
   setInterval(() => {
     if (activity && performance.now() - activityHeard > ACTIVITY_STALE_MS) showActivity(null);
-  }, 5_000);
+  }, 1_000);
   // "seen 3 minutes ago" keeps counting while nothing else changes
   setInterval(() => {
     if (tab === "found" && world && entities.players(world.id, performance.now()).some((p) => p.left !== null)) renderPanel();

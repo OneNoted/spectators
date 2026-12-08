@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { strokes, wording, type Doing } from "../src/activity";
+import { OFF_ROUTE, onRoute, strokes, wording, type Doing } from "../src/activity";
 
 const flat = (x: number, _y: number, z: number): [number, number] => [x, z];
 
@@ -60,4 +60,26 @@ test("the words change with the state, not with every step", () => {
   expect(said({ at: 1 })).not.toBe(said({ at: 25 }));
   expect(said({ at: 1 })).not.toBe(said({ at: 1, state: "digging" }));
   expect(wording(null)).toBe("[]");
+});
+
+const long: Doing = { name: "bot-a", at: 2, route: Array.from({ length: 30 }, (_, i): [number, number, number, "walk"] => [i, 64, 0, "walk"]) };
+
+test("the route starts at the subject's marker, wherever the file thought it was", () => {
+  // the file says cell 2; the subject has run on to cell 9 since
+  expect(onRoute(long, [9.4, 64, 0.5])).toBe(9);
+  const out = strokes(long, flat, () => 64, [9.4, 64, 0.5]);
+  expect(out).toHaveLength(1);
+  expect(out[0]!.points[0]).toEqual([9.4, 0.5]);
+  expect(out[0]!.points[1]).toEqual([10.5, 0.5]);
+  // and when the file is ahead of it, the cells between are still to come
+  expect(onRoute({ ...long, at: 12 }, [8.5, 64, 0.5])).toBe(8);
+});
+
+test("a subject that has left its route has no route drawn, and its trail ends at its marker", () => {
+  expect(onRoute(long, [9.5, 64, OFF_ROUTE + 2])).toBe(-1);
+  const out = strokes({ ...long, trail: [[0, 64, 9], [4, 64, 9]] }, flat, () => 64, [9.5, 64, 9]);
+  expect(out).toHaveLength(1);
+  expect(out[0]!.points).toEqual([[0, 9], [4, 9], [9.5, 9]]);
+  // a floor above the route is not on it
+  expect(onRoute(long, [9.5, 64 + 2 * OFF_ROUTE + 1, 0.5])).toBe(-1);
 });
