@@ -1,4 +1,5 @@
 import { chip, doingDetails, type Doing } from "./activity";
+import { icon } from "./icons";
 
 // The project panel: what a site says is going on in the world (the `status` file named in the
 // configuration). The map only draws it; where the numbers come from is the site's business.
@@ -7,6 +8,10 @@ import { chip, doingDetails, type Doing } from "./activity";
 export interface Figure {
   label: string;
   value: string | number;
+  /** A sign beside it: dig, place, pace, wait, left, scan and the others in `icons.ts`. */
+  icon?: string;
+  /** What the value is made of, each as a small labelled amount. */
+  parts?: { label: string; value: string | number }[];
 }
 /** A run of numbers over time, oldest first, drawn as a small line. */
 export interface History {
@@ -118,7 +123,17 @@ function spark(history: History | undefined): HTMLElement | null {
 function figures(list: Figure[] | undefined): HTMLElement | null {
   const shown = (list ?? []).filter((f) => f && f.label !== undefined && f.value !== undefined);
   if (!shown.length) return null;
-  return el("dl", { className: "figures" }, shown.flatMap((f) => [el("dt", { className: "small muted", textContent: String(f.label) }), el("dd", { className: "numeric", textContent: typeof f.value === "number" ? whole(f.value) : String(f.value) })]));
+  const say = (v: string | number): string => (typeof v === "number" ? whole(v) : String(v));
+  // each a tile: the amount large, what it is small under it, a sign instead of more words
+  return el(
+    "dl",
+    { className: "figures" },
+    shown.map((f) => {
+      const tile = el("div", { className: f.parts?.length ? "stat wide" : "stat" }, [...(f.icon ? [icon(f.icon)] : []), el("dd", { className: "numeric", textContent: say(f.value) }), el("dt", { className: "small muted", textContent: String(f.label) })]);
+      if (f.parts?.length) tile.append(el("dd", { className: "parts" }, f.parts.filter((p) => p?.label !== undefined).map((p) => el("span", { className: "tag" }, [`${p.label} `, el("b", { className: "numeric", textContent: say(p.value) })]))));
+      return tile;
+    }),
+  );
 }
 /** The bar and its two ends: how much is done, and of how much. */
 export function meter(p: NonNullable<Status["progress"]>, s: number): HTMLElement {
@@ -139,7 +154,6 @@ export function projectPanel(status: Status | null, now: number, go: (name: stri
   const acts = new Map(doing.map((d) => [d.name.toLowerCase(), d]));
   status ??= {};
   if (status.title) out.push(el("h2", { textContent: status.title }));
-  if (status.summary) out.push(el("p", { className: "muted", textContent: status.summary }));
   const s = share(status.progress);
   if (s !== null) out.push(meter(status.progress!, s));
   for (const part of [figures(status.numbers), spark(status.history)]) if (part) out.push(part);
@@ -162,6 +176,8 @@ export function projectPanel(status: Status | null, now: number, go: (name: stri
     head.onclick = () => go(act.name);
     out.push(el("section", { className: "subject-status" }, [head, ...doingDetails(act)]));
   }
+  // how it is counted is there for whoever asks, not in the way of the numbers
+  if (status.summary) out.push(el("details", { className: "about small muted" }, [el("summary", { textContent: "How this is counted" }), el("p", { textContent: status.summary })]));
   if (status.updated) {
     const age = now - status.updated;
     out.push(el("p", { className: `small ${age > 300 ? "stale" : "muted"}`, textContent: age > 300 ? `These numbers stopped updating ${ago(age)}.` : `Updated ${ago(age)}.` }));

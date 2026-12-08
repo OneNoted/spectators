@@ -127,6 +127,10 @@ pub struct MapConfig {
     /// uuid goes). Browsers ask that address directly, so it learns who looks at the map and which
     /// players are on it.
     pub heads: Option<String>,
+    /// Where pictures of the game's items are: a URL with `{name}` where the item's name goes
+    /// (`theme/items/{name}.png` for a folder in the theme). The map then shows what a subject
+    /// holds and carries as pictures. None are shipped: the game's art is Mojang's.
+    pub items: Option<String>,
     /// The address spectators join in Minecraft, as they would type it. The map then says how to
     /// watch from the game. Leave it out when the cam isn't open to the map's visitors.
     pub join_address: Option<String>,
@@ -188,6 +192,7 @@ impl Default for MapConfig {
             status: None,
             activity: None,
             heads: None,
+            items: None,
             join_address: None,
         }
     }

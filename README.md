@@ -181,7 +181,10 @@ Every field is optional:
   "summary": "Down to y 70, west to east.",
   "updated": 1767225600,
   "progress": { "done": 41250, "total": 96000, "unit": "blocks" },
-  "numbers": [{ "label": "Last hour", "value": "3,120 blocks" }],
+  "numbers": [
+    { "label": "last hour", "value": "3,120", "icon": "pace" },
+    { "label": "still above the plan", "value": "54,750", "icon": "scan", "parts": [{ "label": "soil", "value": 12400 }, { "label": "stone", "value": 42350 }] }
+  ],
   "history": { "label": "Blocks a minute, last hour", "values": [40, 52, 0, 61] },
   "subjects": [
     {
@@ -205,6 +208,7 @@ Every field is optional:
 
 - `updated` is in unix seconds. Numbers older than five minutes are marked as no longer updating.
 - `progress` draws the bar; `done` over `total` is the share.
+- A number is a tile: the amount, a few words under it, and a sign beside it if it names one (`dig`, `place`, `walk`, `eat`, `fight`, `store`, `craft`, `wait`, `left`, `pace`, `scan`, `hand`). `parts` says what it is made of, as small labelled amounts under it. Keep labels to a few words; the `summary` is tucked under *How this is counted* for whoever wants the long version.
 - A `history` is drawn as a small line, oldest value first.
 - A subject's `name` is the feed's name: pressing its line shows it on the map.
 - An area's `box` is `[x0, z0, x1, z1]` in blocks, both corners included, and `done` is a share from 0 to 1. What is left is shaded, the more the darker. `world` and `dimension` say where it is; without them it is drawn in every one.
@@ -234,7 +238,8 @@ A second file, named in `[map] activity`, says what each subject is doing right 
       "target": [-60, 70, 8],
       "area": [-64, -32, -49, -17],
       "trail": [[-36.5, 70, 12.5], [-38.2, 70, 12.5]],
-      "recent": [{ "text": "dug 14 blocks", "seconds": 9 }, { "text": "walked 31 blocks", "seconds": 7, "ok": false }]
+      "bag": [{ "item": "cobblestone", "count": 412 }, { "item": "torch", "count": 38 }],
+      "recent": [{ "text": "dug 14 blocks", "seconds": 9, "kind": "dig" }, { "text": "walked 31 blocks", "seconds": 7, "ok": false, "kind": "walk" }]
     }
   ]
 }
@@ -247,7 +252,8 @@ Every field but `name` is optional, and `name` is the feed's name.
 - `target` is where it is heading, drawn as a ring. Leave it out while that isn't known: a route planned a stretch at a time doesn't end where the trip does.
 - `area` is the box it works in, `[x0, z0, x1, z1]`, both corners included, drawn as a dashed outline. While the subject is somewhere else the outline is fainter and empty: its work, but not where it is.
 - `trail` is where it has just been, oldest first, drawn as a faint line that ends at its marker.
-- `recent` is the last things it did, newest first, each with how long it took; `"ok": false` marks one that failed. Six are shown.
+- `recent` is the last things it did, newest first, each with how long it took; `"ok": false` marks one that failed, and `kind` picks the sign beside it (the same names as a number's `icon`). Six are shown.
+- `holding` and `bag` (what it carries, the most of first, twelve shown) are drawn as pictures of the items when the site has pictures: `[map] items` is where, a URL with `{name}` in it, such as `theme/items/{name}.png` for a folder `items` in the theme. spectators ships none, since the game's art is Mojang's. Without pictures the held item is named and the bag is left out.
 - A file that isn't a JSON object, or is larger than 256 KiB, is ignored. One that hasn't been rewritten for five seconds is stale: it is no longer served, and a page that hasn't heard for four takes everything it said off the map. What is shown is what is true now, or nothing.
 
 The flat map and the [3D view](#the-land-in-three-dimensions) both draw it, and *Routes and work areas* in the layers turns the lines off. `GET /api/activity` returns the file as it is, and the event stream sends it as `activity` whenever it changes, for anything else that wants to draw it. As with the project's file, anyone who can open the map can read it.

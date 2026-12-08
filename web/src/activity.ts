@@ -2,6 +2,8 @@
 // route each one follows, where it is heading, the area it works in, where it has just been, its
 // state and its last actions. The map draws it; what the words are is the site's business.
 
+import { icon, itemPicture, plain } from "./icons";
+
 /** How a step of a route is taken. */
 export type StepKind = "walk" | "jump" | "drop" | "dig" | "place" | "swim" | "climb";
 /** What kind of state it is, for its colour: working, on the way, waiting, in trouble, or nothing. */
@@ -28,8 +30,10 @@ export interface Doing {
   area?: [number, number, number, number];
   /** Where it has just been, oldest first. */
   trail?: [number, number, number][];
-  /** The last things it did, newest first. */
-  recent?: { text: string; seconds?: number; ok?: boolean }[];
+  /** What it carries, the most of first: shown as pictures where the site has them. */
+  bag?: { item: string; count?: number }[];
+  /** The last things it did, newest first. `kind` picks the sign beside it: dig, place, walk, eat, fight, store, craft, wait. */
+  recent?: { text: string; seconds?: number; ok?: boolean; kind?: string }[];
 }
 export interface Activity {
   /** Unix seconds. */
@@ -165,23 +169,34 @@ export function chip(d: Doing): HTMLElement {
 export function doingDetails(d: Doing): Node[] {
   const out: Node[] = [];
   if (d.reason) out.push(el("p", { className: "small muted", textContent: d.reason }));
-  const facts: string[] = [];
-  if (d.holding) facts.push(`holding ${d.holding.replace(/^minecraft:/, "").replace(/_/g, " ")}`);
+  const facts: (Node | string)[] = [];
+  if (d.holding) {
+    const picture = itemPicture(d.holding);
+    facts.push(el("span", { className: "held", title: `Holding ${plain(d.holding)}` }, picture ? [icon("hand"), picture, plain(d.holding)] : [icon("hand"), plain(d.holding)]));
+  }
   const ahead = (d.route ?? []).slice((d.at ?? 0) + 1);
   if (ahead.length) {
     const counts = new Map<string, number>();
     for (const step of ahead) counts.set(step[3] ?? "walk", (counts.get(step[3] ?? "walk") ?? 0) + 1);
     const odd = [...counts].filter(([kind]) => kind !== "walk").map(([kind, n]) => `${n} ${kind}`);
-    facts.push(`${ahead.length} steps to go${odd.length ? ` (${odd.join(", ")})` : ""}`);
+    facts.push(el("span", { className: "held", title: "Steps of the route still to go" }, [icon("walk"), `${ahead.length}${odd.length ? ` (${odd.join(", ")})` : ""}`]));
   }
-  if (facts.length) out.push(el("p", { className: "small", textContent: facts.join(" · ") }));
+  if (facts.length) out.push(el("p", { className: "small facts" }, facts));
+  // the bag as pictures, where there are pictures: a glance says what it is full of
+  const bag = (d.bag ?? []).flatMap((b) => {
+    const picture = b?.item ? itemPicture(b.item) : null;
+    if (!picture) return [];
+    picture.title = `${b.count ?? 1} ${plain(b.item)}`;
+    return [el("span", { className: "stack" }, [picture, el("small", { className: "numeric", textContent: b.count && b.count > 1 ? (b.count >= 1000 ? `${Math.round(b.count / 100) / 10}k` : String(b.count)) : "" })])];
+  });
+  if (bag.length) out.push(el("p", { className: "bag" }, bag.slice(0, 12)));
   if (d.recent?.length) {
     out.push(
       el(
         "ol",
         { className: "recent small" },
         d.recent.slice(0, 6).map((r) => {
-          const row = el("li", {}, [el("span", { textContent: r.text }), el("span", { className: "numeric muted", textContent: r.seconds === undefined ? "" : took(r.seconds) })]);
+          const row = el("li", {}, [icon(r.kind), el("span", { textContent: r.text }), el("span", { className: "numeric muted", textContent: r.seconds === undefined ? "" : took(r.seconds) })]);
           if (r.ok === false) row.dataset.failed = "";
           return row;
         }),
@@ -191,4 +206,4 @@ export function doingDetails(d: Doing): Node[] {
   return out;
 }
 /** What of an activity is words: when this changes the panel is written again, and not when someone only took a step. */
-export const wording = (a: Activity | null): string => JSON.stringify((a?.subjects ?? []).map((d) => [d.name, d.state, d.tone, d.reason, d.holding, d.recent, Math.ceil(((d.route?.length ?? 0) - (d.at ?? 0)) / 10)]));
+export const wording = (a: Activity | null): string => JSON.stringify((a?.subjects ?? []).map((d) => [d.name, d.state, d.tone, d.reason, d.holding, d.recent, d.bag, Math.ceil(((d.route?.length ?? 0) - (d.at ?? 0)) / 10)]));
