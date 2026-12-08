@@ -64,6 +64,7 @@ Open **http://127.0.0.1:25568** while the server runs.
 - **Who's there.** Whatever a feed can see is on the map, live: other players with their head and name, and from closer in monsters, animals and villagers with the face of their kind, boats, minecarts and dropped items as small grey squares. Several of a kind standing together are one face and a number, so a pen of forty cows is a cow and "40". Whatever is in a cave or a mine under the surface only shows from close up, faint, and its card says how far down it is. Feeds of the same world share one picture. A player who walks out of every feed's view stays where they were last seen, faded, with how long ago that was, for a day (or until the server restarts). The list beside the map has everyone in the world, search finds them by name, and *Follow* on a feed's card keeps the view on it. *Layers* is the key: each kind of mark has a switch with the mark beside it, and what you switch off stays off the next time you open the map. Positions are sent once a second, and only what changed.
 - **Containers.** The game only shows a chest's contents to whoever opens it, so the map remembers each look: every chest, barrel, shulker box, furnace, hopper and the like that a subject has opened is marked from close in, and a click lists what was in it and how long ago. Type an item into the search box (`leather`) to see where it is: on the subjects themselves, then in the containers, the most first, with what is packed inside shulker boxes counted too. The newest look wins whichever feed it came from, an ender chest belongs to its player wherever it was opened, and a container that gets broken is forgotten. The mineflayer tap reports containers; the Fabric feeder doesn't yet.
 - **Themes.** The map is dark until a viewer chooses light, or whichever their system asks for; the choice is kept in their browser. The terrain and the marks on it are the same on either ground. The page is built from a few named roles (a ground, text, lines, one key colour, and scales for type, space and corners) and a handful of pieces made of them (button, field, tag, panel), all in [`web/src/ui.css`](web/src/ui.css). To give the map your own colours and typeface, point `[map] theme` at a folder with a `theme.css` that sets those roles and the marks' colours at the top of [`web/src/map.css`](web/src/map.css); fonts and images beside it are served under `theme/`.
+- **A project.** Point `[map] status` at a JSON file and the map reports on it: a progress line above the list, a *Project* tab with the numbers and what each subject is doing, and the work's boxes shaded on the map. See [A project on the map](#a-project-on-the-map).
 - **Heads.** Set `[map] heads` to a picture address with `{uuid}` in it, such as the face endpoint of an [NMSR](https://github.com/NickAcPT/nmsr-rs) skin renderer, and players and subjects are drawn with their heads, on the map and in the list. Creatures get a face the same way: each kind borrows a skin that looks like it ([`web/src/mobs.ts`](web/src/mobs.ts)), sent by its texture id where a player's uuid goes, which NMSR accepts. A kind without a look-alike, or a renderer that doesn't know texture ids, leaves the plain dot of its class: red for monsters, pale for animals. Browsers fetch the pictures themselves, so that service sees who is looking and at whom.
 - **Watch in Minecraft.** Set `[map] join_address` to the address spectators join, and the map shows it with a copy button and says how to get to a subject's portal.
 - **Links and embedding.** The address bar always holds the current view (`#dimension/x/z/zoom`). Add `?pin=x,z,Label` to point at a spot, or `?embed` for a bare map to put in an iframe; *Copy embed code* writes the tag for you.
@@ -134,6 +135,41 @@ Feeds whose subjects are in the same world and dimension share it. Watching one,
 The mobs, players and sounds around another subject stay with its own feed: `/hop` takes you there. Subjects share a world when their feeds have the same `world` (or none), the server reports the same seed hash, and they are in the same dimension. That is only true to life on one server, so give feeds on different servers different `world` names.
 
 To keep an existing archive and its pins, leave `world` unset for feeds joining that world and keep your existing `[archive] world_id` setting. This also preserves a seed-only archive when no ID was configured. If upgrading a pre-archive `data/terrain` cache, list its original feed first.
+
+### A project on the map
+
+The map can report on something the subjects are working on: a dig, a build, a farm. It doesn't work the numbers out. You write them to a JSON file, from a script, a cron job or the bot itself, and name the file in `[map] status`. The map reads it again whenever it changes and tells every open page. Write it to a temporary name and rename it, so it is never read half-written; a file that isn't a JSON object, or is larger than 1 MiB, is ignored until it is.
+
+Every field is optional:
+
+```json
+{
+  "title": "Levelling the hill",
+  "summary": "Down to y 70, west to east.",
+  "updated": 1767225600,
+  "progress": { "done": 41250, "total": 96000, "unit": "blocks" },
+  "numbers": [{ "label": "Last hour", "value": "3,120 blocks" }],
+  "history": { "label": "Blocks a minute, last hour", "values": [40, 52, 0, 61] },
+  "subjects": [
+    {
+      "name": "bot-a",
+      "doing": "cutting",
+      "detail": "waiting for the server to confirm a batch",
+      "numbers": [{ "label": "Last ten minutes", "value": 390 }],
+      "history": { "values": [84, 0, 66, 67] }
+    }
+  ],
+  "areas": [{ "dimension": "minecraft:overworld", "box": [-64, -32, -49, -17], "done": 0.6, "label": "west" }]
+}
+```
+
+- `updated` is in unix seconds. Numbers older than five minutes are marked as no longer updating.
+- `progress` draws the bar; `done` over `total` is the share.
+- A `history` is drawn as a small line, oldest value first.
+- A subject's `name` is the feed's name: pressing its line shows it on the map.
+- An area's `box` is `[x0, z0, x1, z1]` in blocks, both corners included, and `done` is a share from 0 to 1. What is left is shaded, the more the darker. `world` and `dimension` say where it is; without them it is drawn in every one.
+
+Anyone who can open the map can read the file, so put nothing in it that they shouldn't see.
 
 ## Sharing it
 

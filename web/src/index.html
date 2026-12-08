@@ -24,11 +24,13 @@
         <select id="world" class="field" aria-label="World" hidden></select>
         <input id="search" class="field" type="search" placeholder="Find a place, an item, or type x z" autocomplete="off" spellcheck="false" aria-label="Find a place, a pin, an item, or coordinates" />
       </div>
+      <button id="headline" type="button" title="Show the project" hidden></button>
       <div id="side-body">
         <div class="seg" role="tablist">
           <button role="tab" id="tab-found" aria-selected="true" aria-controls="panel">Found</button>
           <button role="tab" id="tab-pins" aria-selected="false" aria-controls="panel">Pins</button>
           <button role="tab" id="tab-explore" aria-selected="false" aria-controls="panel">Explore</button>
+          <button role="tab" id="tab-project" aria-selected="false" aria-controls="panel" hidden>Project</button>
         </div>
         <div id="panel" role="tabpanel"></div>
         <footer id="join" hidden>
@@ -85,6 +87,7 @@
             <label class="check" title="Whatever is in a cave or a mine under the surface is drawn faint"><i class="key below"></i><span>Below ground</span><input type="checkbox" id="opt-below" checked /></label>
             <label class="check"><i class="key place"></i><span>Places and pins</span><input type="checkbox" id="opt-places" checked /></label>
             <label class="check"><i class="key crate"></i><span>Containers</span><input type="checkbox" id="opt-containers" checked /></label>
+            <label class="check" id="opt-project-row" hidden><i class="key area"></i><span>Project areas</span><input type="checkbox" id="opt-project" checked /></label>
             <label class="check"><i class="key grid"></i><span>Chunk grid</span><input type="checkbox" id="opt-grid" /></label>
           </fieldset>
           <fieldset class="group">

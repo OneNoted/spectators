@@ -6,6 +6,7 @@ import { Entities, type Entity } from "./entities";
 import { Renderer, type GpuTile, type Layer } from "./gl";
 import { mobSkin } from "./mobs";
 import { glyphPath, headUrl, label, Overlay, restyle, sealColour, useHeads, type Hit } from "./overlay";
+import { percent, projectPanel, share, type Status } from "./project";
 import { describeLight, TileStore, UNKNOWN } from "./tiles";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -118,7 +119,10 @@ let chunkGrid = false;
 let follow = params.has("follow");
 let hover: [number, number] | null = null;
 let selected: Hit | null = null;
-type Tab = "found" | "pins" | "explore";
+type Tab = "found" | "pins" | "explore" | "project";
+/** What the site reports about a project, if it does. */
+let status: Status | null = null;
+let showAreas = true;
 let tab = "found" as Tab;
 let query = "";
 let fitted = false;
@@ -187,6 +191,7 @@ function frame(): void {
     subjects: subjects.filter((s) => s.world === world?.id && s.dimension === dim),
     entities: world ? entities.in(world.id, dim, t).filter(wanted) : [],
     below,
+    areas: showAreas && world ? (status?.areas ?? []).filter((a) => Array.isArray(a?.box) && a.box.length === 4 && (!a.world || a.world === world!.id) && (!a.dimension || a.dimension.replace(/[:/]/g, "_") === dim)) : [],
     containers: showContainers ? stored.filter((c) => !c.owner && c.dimension === dim) : [],
     holding,
     now: Date.now() / 1000,
@@ -350,6 +355,29 @@ const seal = (kind: string): HTMLElement => {
 };
 const far = (x: number, z: number): HTMLElement => el("span", { className: "far", textContent: `${fmt(distance(x, z))} m` });
 
+/** The project's subject, on the map: by the name the site gives it. */
+function showSubject(name: string): void {
+  const s = subjects.find((p) => p.name.toLowerCase() === name.toLowerCase() && p.world === world?.id);
+  if (s) visit({ type: "subject", item: s });
+}
+/** Take in what the site reports: the line above the tabs, the tab itself, and the boxes on the map. */
+function showStatus(next: Status | null): void {
+  status = next && typeof next === "object" ? next : null;
+  const headline = $<HTMLButtonElement>("headline");
+  const s = share(status?.progress);
+  $("tab-project").hidden = !status;
+  $("opt-project-row").hidden = !status?.areas?.length;
+  headline.hidden = !status || s === null || embedded;
+  if (status && s !== null) {
+    const bar = el("span", { className: "meter" });
+    bar.style.setProperty("--share", `${(s * 100).toFixed(2)}%`);
+    headline.replaceChildren(el("span", { className: "what", textContent: status.title ?? "Project" }), el("span", { className: "numeric", textContent: percent(s) }), bar);
+  }
+  if (tab === "project") renderPanel();
+  invalidate();
+}
+$("headline").onclick = () => $("tab-project").click();
+
 function renderPanel(): void {
   const panel = $("panel");
   const q = query.trim().toLowerCase();
@@ -396,6 +424,8 @@ function renderPanel(): void {
     const items = [...pins.map(markerRow), ...found.slice(0, 80).map(structureRow)];
     if (items.length) out.push(...(q ? [el("h2", { textContent: "Places" })] : []), el("ul", { className: "places" }, items));
     else if (q && !people.length && !things.length) out.push(el("p", { textContent: `Nothing called "${query.trim()}" yet. Try a kind of place, like village or spawner, an item like iron, or coordinates like 120 -340.` }));
+  } else if (tab === "project") {
+    out.push(...projectPanel(status, Date.now() / 1000, showSubject));
   } else if (tab === "pins") {
     if (!markers.length) out.push(el("p", { textContent: info?.can_edit === false ? "No pins yet." : "No pins yet. Right-click the map (or press and hold) where you want one." }));
     else out.push(el("ul", { className: "places" }, [...markers].sort((a, b) => distance(a.x, a.z) - distance(b.x, b.z)).map(markerRow)));
@@ -907,6 +937,7 @@ const overIt: [string, (on: boolean) => void][] = [
   ["opt-things", (on) => (showThings = on)],
   ["opt-below", (on) => (showBelow = on)],
   ["opt-containers", (on) => (showContainers = on)],
+  ["opt-project", (on) => (showAreas = on)],
 ];
 // what the viewer switched off stays off the next time they open the map
 const hiddenMarks = new Set((recall("spectators.hidden") ?? "").split(",").filter(Boolean));
@@ -940,7 +971,7 @@ $<HTMLInputElement>("opt-follow").onchange = (e) => setFollow((e.target as HTMLI
 $<HTMLInputElement>("opt-follow").checked = follow;
 $("embed").onclick = (e) => copy(`<iframe src="${location.origin}${location.pathname}?embed&amp;world=${encodeURIComponent(world?.id ?? "")}${formatHash(dim, camera)}" width="800" height="500" style="border:0" loading="lazy" title="World map"></iframe>`, e.currentTarget as HTMLButtonElement);
 
-const tabs: Record<Tab, HTMLElement> = { found: $("tab-found"), pins: $("tab-pins"), explore: $("tab-explore") };
+const tabs: Record<Tab, HTMLElement> = { found: $("tab-found"), pins: $("tab-pins"), explore: $("tab-explore"), project: $("tab-project") };
 for (const [name, button] of Object.entries(tabs) as [Tab, HTMLElement][]) {
   button.onclick = () => {
     tab = name;
@@ -1000,6 +1031,7 @@ async function start(): Promise<void> {
   try {
     info = await api.info();
     showArchiveHealth(info.archive);
+    if (info.status) void api.status().then(showStatus, () => {});
   } catch (e) {
     notice.replaceChildren(el("h2", { textContent: "The map server isn't answering" }), el("p", { textContent: `${e instanceof Error ? e.message : String(e)}. Check that spectators is running, then reload.` }));
     notice.hidden = false;
@@ -1126,7 +1158,9 @@ async function start(): Promise<void> {
       if (selected?.type === "subject") select(selected);
     },
     archive: showArchiveHealth,
+    status: showStatus,
     resync() {
+      if (info?.status) void api.status().then(showStatus, () => {});
       void api.info().then((i) => showArchiveHealth(i.archive), () => {});
       if (!world) return;
       const [w, d] = [world.id, dim];
