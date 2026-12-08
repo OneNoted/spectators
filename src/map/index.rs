@@ -2,6 +2,7 @@ use super::{
     dir,
     http::Edit,
     queries::rows,
+    send,
     tiles::{Key, Tiles},
     Event,
 };
@@ -371,6 +372,7 @@ impl Index {
             Ingest::Seen { world, dimension, x, z, seen } => {
                 if let Some((id, _)) = self.dimension(&(world, dimension), None)? {
                     self.tiles.edit((id, x >> 5, z >> 5))?.seen[((z & 31) * 32 + (x & 31)) as usize] = seen;
+                    self.tell_chunk(id, x, z, seen, None);
                 }
             }
             Ingest::Chunk { world, dimension, x, z, frame, patches, seen } => {
@@ -391,6 +393,7 @@ impl Index {
                 let points = poi::scan(&c, overlay.as_ref());
                 let key = (id, x >> 5, z >> 5);
                 self.tiles.edit(key)?.set_chunk((x & 31) as usize, (z & 31) as usize, &columns, seen);
+                self.tell_chunk(id, x, z, seen, Some(&columns));
                 let existing = self.present(key, ((z & 31) * 32 + (x & 31)) as usize)?;
                 let mut hints: Vec<_> = poi::infer(&points)
                     .into_iter()
@@ -447,6 +450,26 @@ impl Index {
             }
         }
         Ok(())
+    }
+    /// Tell open maps what a chunk looks like now, so they can change the tile they hold
+    /// instead of fetching all of it again: a chunk's columns are under 2 kB, a tile's a
+    /// quarter of a megabyte. Not while the index is being rebuilt from the archive: that is
+    /// thousands of chunks, and the pages fetch the tiles when it is done.
+    fn tell_chunk(&self, dim: i64, x: i32, z: i32, seen: u32, columns: Option<&summary::Columns>) {
+        if self.since.is_some() || self.events.receiver_count() == 0 {
+            return;
+        }
+        let Some((world, dimension)) = self.tiles.place(dim) else { return };
+        let cells = columns.map(|c| {
+            let mut bytes = Vec::with_capacity(256 * 7);
+            c.block.iter().for_each(|v| bytes.extend_from_slice(&v.to_le_bytes()));
+            c.height.iter().for_each(|v| bytes.extend_from_slice(&v.to_le_bytes()));
+            bytes.extend_from_slice(&c.depth);
+            bytes.extend_from_slice(&c.biome);
+            bytes.extend_from_slice(&c.light);
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes)
+        });
+        send(&self.events, "chunk", serde_json::json!({"world":&**world,"dimension":dimension,"x":x,"z":z,"seen":seen,"cells":cells}));
     }
     fn event(&mut self, event: Ingest) -> Result<()> {
         let result = self.ingest(event);

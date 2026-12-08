@@ -197,6 +197,8 @@ export class Api {
     /** `null` when a stream starts: it introduces everyone again, so forget who was known. */
     entities(e: EntityDelta | null): void;
     tiles(e: { world: string; dimension: string; tiles: TileRef[] }): void;
+    /** One chunk as it is now: its columns in base64, or only when it was last seen. */
+    chunk(e: { world: string; dimension: string; x: number; z: number; seen: number; cells: string | null }): void;
     markers(e: { world: string; dimension: string }): void; containers(): void; carried(list: Carried[]): void;
     archive(e: ArchiveHealth): void;
     status(s: Status): void;
@@ -206,6 +208,7 @@ export class Api {
     es.addEventListener("subjects", (e) => on.subjects(JSON.parse((e as MessageEvent<string>).data) as Subject[]));
     es.addEventListener("entities", (e) => on.entities(JSON.parse((e as MessageEvent<string>).data) as EntityDelta));
     es.addEventListener("tiles", (e) => on.tiles(JSON.parse((e as MessageEvent<string>).data)));
+    es.addEventListener("chunk", (e) => on.chunk(JSON.parse((e as MessageEvent<string>).data)));
     es.addEventListener("markers", (e) => on.markers(JSON.parse((e as MessageEvent<string>).data)));
     es.addEventListener("containers", () => on.containers());
     es.addEventListener("carried", (e) => on.carried(JSON.parse((e as MessageEvent<string>).data) as Carried[]));

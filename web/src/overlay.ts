@@ -307,15 +307,19 @@ export class Overlay {
       const [w, h] = [(Math.abs(x1 - x0) + 1) * s.camera.scale, (Math.abs(z1 - z0) + 1) * s.camera.scale];
       if (px > s.size.w || py > s.size.h || px + w < 0 || py + h < 0) continue;
       const left = 1 - Math.min(1, Math.max(0, a.done ?? 0));
+      // plain colours and the canvas's own alpha: a colour worked out per box is parsed per box
       if (left > 0.002) {
-        ctx.fillStyle = faint(look.player, 0.1 + 0.3 * left);
+        ctx.globalAlpha = 0.1 + 0.3 * left;
+        ctx.fillStyle = look.player;
         ctx.fillRect(px, py, w, h);
       }
       if (w >= 6) {
+        ctx.globalAlpha = left > 0.002 ? 0.7 : 0.35;
         ctx.lineWidth = 1;
-        ctx.strokeStyle = faint(left > 0.002 ? look.player : look.paper, left > 0.002 ? 0.7 : 0.35);
+        ctx.strokeStyle = left > 0.002 ? look.player : look.paper;
         ctx.strokeRect(Math.round(px) + 0.5, Math.round(py) + 0.5, Math.round(w) - 1, Math.round(h) - 1);
       }
+      ctx.globalAlpha = 1;
       if (a.label && w > 70 && h > 22) {
         ctx.font = `600 12px ${look.face}`;
         ctx.textBaseline = "top";

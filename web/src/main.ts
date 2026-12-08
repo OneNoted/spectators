@@ -1,7 +1,7 @@
 // The map page: state, input and the panels around the map.
 
 import { Api, type ArchiveHealth, type Biome, type Blocks, type Carried, type Cell, type Herd, type Grid, type Info, type Marker, type Stored, type Structure, type Subject, type World } from "./api";
-import { age, bounds, clampScale, formatHash, levelFor, parseHash, scaleBar, toScreen, toWorld, zoomAt, type Camera, type Size } from "./camera";
+import { age, bounds, clampScale, formatHash, levelFor, parseHash, scaleBar, TILE, toScreen, toWorld, zoomAt, type Camera, type Size } from "./camera";
 import { Entities, type Entity } from "./entities";
 import { Renderer, type GpuTile, type Layer } from "./gl";
 import { mobSkin } from "./mobs";
@@ -141,10 +141,16 @@ themed = () => {
   colourRelief();
   invalidate();
 };
-const tiles = new TileStore<GpuTile>(api, renderer.upload, renderer.release, () => {
-  regionStale = true;
-  invalidate();
-});
+const tiles = new TileStore<GpuTile>(
+  api,
+  renderer.upload,
+  renderer.release,
+  () => {
+    regionStale = true;
+    invalidate();
+  },
+  renderer.patch,
+);
 
 // ---------------------------------------------------------------- drawing
 
@@ -229,6 +235,7 @@ let region: Region | null = null;
 let regionKey = "";
 let regionAt = 0;
 let regionStale = false;
+let regionTimer = 0;
 /** What the last drawing of the land was of, and the eye's matrix it left. */
 let reliefDrawn = "";
 let reliefView: Float32Array | null = null;
@@ -261,18 +268,38 @@ function buildRegion(n: number): Region {
   const [x0, z0] = [Math.floor(camera.x / 16) * 16 - n / 2, Math.floor(camera.z / 16) * 16 - n / 2];
   const cells = new Uint16Array(n * n * 4);
   const target = new Int16Array(n * n).fill(NO_TARGET);
-  for (let iz = 0, o = 0; iz < n; iz++) {
-    for (let ix = 0; ix < n; ix++, o += 4) {
-      const hit = tiles.at(x0 + ix, z0 + iz);
-      if (!hit) {
-        cells[o] = UNKNOWN;
-        continue;
+  // Whole runs of columns from the close-up tiles, a tile at a time; where one isn't loaded yet,
+  // column by column from whatever coarser tile covers it.
+  for (let tz = z0 >> 9; tz <= (z0 + n - 1) >> 9; tz++) {
+    for (let tx = x0 >> 9; tx <= (x0 + n - 1) >> 9; tx++) {
+      const [ax, az] = [Math.max(x0, tx * TILE), Math.max(z0, tz * TILE)];
+      const [bx, bz] = [Math.min(x0 + n, (tx + 1) * TILE), Math.min(z0 + n, (tz + 1) * TILE)];
+      const tile = tiles.closeUp(tx, tz);
+      for (let z = az; z < bz; z++) {
+        let o = ((z - z0) * n + (ax - x0)) * 4;
+        if (tile) {
+          const { block, height, depth, biome, light } = tile.data;
+          for (let i = (z - tz * TILE) * TILE + (ax - tx * TILE), end = i + (bx - ax); i < end; i++, o += 4) {
+            cells[o] = block[i]!;
+            cells[o + 1] = height[i]! & 0xffff;
+            cells[o + 2] = depth[i]!;
+            cells[o + 3] = biome[i]! | (light[i]! << 8);
+          }
+          continue;
+        }
+        for (let x = ax; x < bx; x++, o += 4) {
+          const hit = tiles.at(x, z);
+          if (!hit) {
+            cells[o] = UNKNOWN;
+            continue;
+          }
+          const { data } = hit.tile;
+          cells[o] = data.block[hit.index]!;
+          cells[o + 1] = data.height[hit.index]! & 0xffff;
+          cells[o + 2] = data.depth[hit.index]!;
+          cells[o + 3] = data.biome[hit.index]! | (data.light[hit.index]! << 8);
+        }
       }
-      const { data } = hit.tile;
-      cells[o] = data.block[hit.index]!;
-      cells[o + 1] = data.height[hit.index]! & 0xffff;
-      cells[o + 2] = data.depth[hit.index]!;
-      cells[o + 3] = data.biome[hit.index]! | (data.light[hit.index]! << 8);
     }
   }
   if (surface && showAreas && sameDimension(surface.dimension) && (!surface.world || surface.world === world?.id)) {
@@ -371,8 +398,14 @@ function drawRelief(t: number, dpr: number): void {
     if (at) marks.push({ px: at[0], py: at[1], name: null, subject: false, live: true, creature: e.class === "monster" ? ("monster" as const) : ("animal" as const) });
   }
   overlay.marks(size, dpr, marks);
-  // the tiles arrive one by one, and the ground under the eye settles
-  if (regionStale) invalidate();
+  // Tiles arrive one by one and blocks change: the land is taken in again a little later, not
+  // by drawing every frame until then.
+  if (regionStale && !regionTimer) {
+    regionTimer = window.setTimeout(() => {
+      regionTimer = 0;
+      invalidate();
+    }, 300);
+  }
 }
 /** Switch between the flat map and the land in three dimensions. */
 function setView3d(on: boolean): void {
@@ -1444,6 +1477,10 @@ async function start(): Promise<void> {
       if (empty && !location.hash) fit();
       scheduleStructures();
     },
+    chunk(e) {
+      if (!world || e.world !== world.id || e.dimension !== dim) return;
+      tiles.patch(e.x, e.z, e.seen, e.cells ? Uint8Array.from(atob(e.cells), (c) => c.charCodeAt(0)) : null);
+    },
     markers(e) {
       if (world && e.world === world.id && e.dimension === dim) void loadMarkers();
     },
@@ -1464,6 +1501,7 @@ async function start(): Promise<void> {
       void api.info().then((i) => showArchiveHealth(i.archive), () => {});
       if (!world) return;
       const [w, d] = [world.id, dim];
+      tiles.distrust(); // changes were missed: what is loaded is fetched again where its version moved
       void api.tiles(w, d).then(({ tiles: refs }) => world?.id === w && dim === d && tiles.update(refs), () => {});
       void loadMarkers();
       void loadContainers();

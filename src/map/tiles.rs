@@ -134,6 +134,10 @@ impl Tiles {
         e.dirty = true;
         Ok(&mut e.tile)
     }
+    /// The world and dimension (as the map's pages name them) a tile belongs to.
+    pub fn place(&self, dim: i64) -> Option<(&Arc<str>, &str)> {
+        self.paths.get(&dim).map(|(world, dir, _)| (world, dir.as_str()))
+    }
     /// Tiles were published that the map's viewers haven't been told of.
     pub fn has_news(&self) -> bool {
         !self.notices.is_empty()
