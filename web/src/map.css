@@ -610,6 +610,34 @@ body.embed #relief-mode {
   background: #6f3a48;
 }
 
+/* ---- whether the page hears the server: said only when it doesn't */
+#link {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--readout, 2.5rem) + var(--space-3));
+  z-index: 3;
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-pill);
+  background: var(--danger-soft);
+  color: var(--danger-text);
+  box-shadow: var(--shadow-overlay);
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+#link i {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--danger);
+}
+#stage {
+  position: relative;
+}
+
 /* ---- the readout under the map: where the pointer is, what is there, and the scale */
 #readout {
   display: flex;

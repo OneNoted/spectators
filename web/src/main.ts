@@ -2,7 +2,7 @@
 
 import { Api, type ArchiveHealth, type Biome, type Blocks, type Carried, type Cell, type Herd, type Grid, type Info, type Marker, type Stored, type Structure, type Subject, type World } from "./api";
 import { age, bounds, clampScale, formatHash, levelFor, parseHash, scaleBar, TILE, toScreen, toWorld, zoomAt, type Camera, type Size } from "./camera";
-import { Entities, type Entity } from "./entities";
+import { Entities, Glides, type Entity } from "./entities";
 import { Renderer, type GpuTile, type Layer } from "./gl";
 import { mobSkin } from "./mobs";
 import { glyphPath, headUrl, label, Overlay, restyle, sealColour, useHeads, type Hit } from "./overlay";
@@ -175,14 +175,27 @@ const wanted = (e: Entity): boolean => {
 };
 let drawn = 0;
 let gliding = false;
+/** Only what is drawn over the land changed (someone moved): the land itself is not drawn again. */
+let overlayDirty = false;
+const touch = (): void => {
+  overlayDirty = true;
+};
+/** Where the watched players are shown between two reports. */
+const glides = new Glides();
+const shown = (list: Subject[], t: number): Subject[] =>
+  list.map((s) => {
+    const at = glides.at(s.name, t);
+    return at ? { ...s, x: at[0], y: at[1], z: at[2], yaw: at[3] } : s;
+  });
 function frame(): void {
   requestAnimationFrame(frame);
   // While someone moves, only the overlay is redrawn, twenty times a second, and once more after
   // the last of them has arrived. The terrain under it stays as it was drawn.
   const t = performance.now();
-  const moving = entities.moving(t);
+  const moving = entities.moving(t) || glides.moving(t);
   gliding ||= moving;
-  if (!dirty && !(gliding && t - drawn >= 50)) return;
+  if (!dirty && !overlayDirty && !(gliding && t - drawn >= 33)) return;
+  overlayDirty = false;
   gliding = moving;
   drawn = t;
   const dpr = window.devicePixelRatio || 1;
@@ -204,7 +217,7 @@ function frame(): void {
     structures: showPlaces ? structures : [],
     hiddenKinds,
     markers: showPlaces ? markers : [],
-    subjects: subjects.filter((s) => s.world === world?.id && s.dimension === dim),
+    subjects: shown(subjects.filter((s) => s.world === world?.id && s.dimension === dim), t),
     entities: world ? entities.in(world.id, dim, t).filter(wanted) : [],
     below,
     areas: showAreas && world ? (status?.areas ?? []).filter((a) => Array.isArray(a?.box) && a.box.length === 4 && (!a.world || a.world === world!.id) && (!a.dimension || a.dimension.replace(/[:/]/g, "_") === dim)) : [],
@@ -383,7 +396,7 @@ function drawRelief(t: number, dpr: number): void {
   const view = reliefView;
   const marks = [];
   const here = (p: { world: string; dimension: string }): boolean => p.world === world?.id && p.dimension === dim;
-  for (const s of subjects.filter(here)) {
+  for (const s of shown(subjects.filter(here), t)) {
     const at = project(view, size, s.x - camera.x, s.y + 2.6 - lookY, s.z - camera.z);
     if (at) marks.push({ px: at[0], py: at[1] - 14, name: s.name, uuid: s.uuid, subject: true, live: s.live });
   }
@@ -1442,6 +1455,9 @@ async function start(): Promise<void> {
   api.events({
     subjects(list) {
       subjects = list;
+      const heard = performance.now();
+      for (const p of list) glides.set(p.name, [p.x, p.y, p.z, p.yaw], heard);
+      glides.keep(new Set(list.map((p) => p.name)));
       const local = list.filter((p) => p.world === world?.id);
       const s = local.find((p) => p.name === subject?.name && p.live) ?? local.find((p) => p.live) ?? local[0] ?? null;
       subject = s;
@@ -1455,20 +1471,22 @@ async function start(): Promise<void> {
       }
       for (const p of list) void discoverWorld(p.world).catch(() => {});
       // The list of people only changes when someone comes, goes or changes dimension. Positions
-      // arrive four times a second, and rebuilding the panel that often takes focus and clicks away.
+      // arrive ten times a second, and rebuilding the panel that often takes focus and clicks away.
       const cast = list.map((p) => [p.world, p.dimension, p.name, p.live].join("\t")).join("\n");
       if (cast !== people) {
         people = cast;
         renderFollow();
         if (tab === "found") renderPanel();
       }
-      invalidate();
+      // following on the flat map moves the land; otherwise only the marks over it
+      if (follow && !view3d) invalidate();
+      else touch();
     },
     entities(delta) {
       const players = delta ? entities.apply(delta, performance.now()) : (entities.reset(), true);
       if (selected?.type === "entity" && !entities.has(selected.item.id)) select(null);
       if (players && tab !== "explore") renderPanel();
-      invalidate();
+      touch();
     },
     tiles(e) {
       void discoverWorld(e.world).catch(() => {});
@@ -1498,6 +1516,12 @@ async function start(): Promise<void> {
     },
     archive: showArchiveHealth,
     status: showStatus,
+    link(state, silent) {
+      // said only when something is wrong: a map that is live says so by moving
+      const mark = $("link");
+      mark.hidden = state === "live";
+      if (state !== "live") mark.lastElementChild!.textContent = `${state === "offline" ? "You're offline" : "Reconnecting"}: last update ${Math.round(silent / 1000)} s ago`;
+    },
     resync() {
       if (info?.status) void api.status().then(showStatus, () => {});
       void api.info().then((i) => showArchiveHealth(i.archive), () => {});
