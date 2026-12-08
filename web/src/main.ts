@@ -6,7 +6,8 @@ import { Entities, type Entity } from "./entities";
 import { Renderer, type GpuTile, type Layer } from "./gl";
 import { mobSkin } from "./mobs";
 import { glyphPath, headUrl, label, Overlay, restyle, sealColour, useHeads, type Hit } from "./overlay";
-import { percent, projectPanel, share, type Status } from "./project";
+import { percent, projectPanel, share, type Status, type Surface } from "./project";
+import { NO_TARGET, pan, project, Relief, type Orbit, type Region, type ReliefMode } from "./relief";
 import { describeLight, TileStore, UNKNOWN } from "./tiles";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -137,9 +138,13 @@ const invalidate = (): void => {
 };
 themed = () => {
   restyle();
+  colourRelief();
   invalidate();
 };
-const tiles = new TileStore<GpuTile>(api, renderer.upload, renderer.release, invalidate);
+const tiles = new TileStore<GpuTile>(api, renderer.upload, renderer.release, () => {
+  regionStale = true;
+  invalidate();
+});
 
 // ---------------------------------------------------------------- drawing
 
@@ -175,6 +180,11 @@ function frame(): void {
   gliding = moving;
   drawn = t;
   const dpr = window.devicePixelRatio || 1;
+  if (view3d) {
+    dirty = false;
+    drawRelief(t, dpr);
+    return;
+  }
   if (dirty) {
     renderer.resize(size, dpr);
     const level = levelFor(camera.scale, dpr, tiles.maxLevel);
@@ -204,6 +214,164 @@ function frame(): void {
   const bar = scaleBar(camera.scale, 120);
   ($("bar").firstElementChild as HTMLElement).style.width = `${bar.px}px`;
   ($("bar").lastElementChild as HTMLElement).textContent = `${fmt(bar.blocks)} blocks`;
+}
+
+// ---------------------------------------------------------------- the land in three dimensions
+
+let relief: Relief | null = null;
+let view3d = false;
+let orbit: Orbit = { yaw: 0.6, pitch: 0.7, distance: 180 };
+let paletteData: Uint8Array | null = null;
+/** A project's target surface, and the version of it the status last named. */
+let surface: Surface | null = null;
+let surfaceVersion = "";
+let region: Region | null = null;
+let regionKey = "";
+let regionAt = 0;
+let regionStale = false;
+/** What the last drawing of the land was of, and the eye's matrix it left. */
+let reliefDrawn = "";
+let reliefView: Float32Array | null = null;
+/** The height of the ground looked at: the point the eye turns around. */
+let lookY = 64;
+
+/** A colour of the page's styles as the shader wants it. */
+function rgbOf(variable: string, fallback: [number, number, number]): [number, number, number] {
+  const probe = document.body.appendChild(document.createElement("span"));
+  probe.style.color = `var(${variable})`;
+  const parts = getComputedStyle(probe).color.match(/[\d.]+/g)?.map(Number) ?? [];
+  probe.remove();
+  if (parts.length < 3) return fallback;
+  const [r, g, b] = parts as [number, number, number];
+  // `rgb()` counts to 255, `color(srgb …)` to one
+  return r > 1 || g > 1 || b > 1 ? [r / 255, g / 255, b / 255] : [r, g, b];
+}
+function colourRelief(): void {
+  if (!relief) return;
+  relief.hot = rgbOf("--mark-player", relief.hot);
+  relief.cool = rgbOf("--key", relief.cool);
+  relief.sky = rgbOf("--map-void", relief.sky);
+}
+const sameDimension = (d: string | undefined): boolean => !d || d.replace(/[:/]/g, "_") === dim;
+/** The columns around the point looked at, from the tiles that are loaded, with the project's target where it has one. */
+function buildRegion(n: number): Region {
+  const [x0, z0] = [Math.floor(camera.x / 16) * 16 - n / 2, Math.floor(camera.z / 16) * 16 - n / 2];
+  const cells = new Uint16Array(n * n * 4);
+  const target = new Int16Array(n * n).fill(NO_TARGET);
+  for (let iz = 0, o = 0; iz < n; iz++) {
+    for (let ix = 0; ix < n; ix++, o += 4) {
+      const hit = tiles.at(x0 + ix, z0 + iz);
+      if (!hit) {
+        cells[o] = UNKNOWN;
+        continue;
+      }
+      const { data } = hit.tile;
+      cells[o] = data.block[hit.index]!;
+      cells[o + 1] = data.height[hit.index]! & 0xffff;
+      cells[o + 2] = data.depth[hit.index]!;
+      cells[o + 3] = data.biome[hit.index]! | (data.light[hit.index]! << 8);
+    }
+  }
+  if (surface && showAreas && sameDimension(surface.dimension) && (!surface.world || surface.world === world?.id)) {
+    for (let iz = 0; iz < n; iz++) {
+      const row = surface.rows[z0 + iz - surface.z0];
+      if (!row) continue;
+      for (let ix = 0; ix < n; ix++) {
+        const y = row[x0 + ix - surface.x0];
+        if (typeof y === "number") target[iz * n + ix] = y;
+      }
+    }
+  }
+  const centre = ((n / 2) * n + n / 2) * 4;
+  if (cells[centre] !== UNKNOWN) {
+    const h = (cells[centre + 1]! << 16) >> 16;
+    lookY += (h - lookY) * (region ? 0.25 : 1);
+  }
+  return { x0, z0, n, cells, target };
+}
+function drawRelief(t: number, dpr: number): void {
+  if (!relief) return;
+  const n = narrow.matches ? 192 : 320;
+  // the close-up tiles around the point looked at, whatever the flat map's zoom would ask for
+  tiles.visible({ x: camera.x, z: camera.z, scale: 1 }, { w: n, h: n }, 0);
+  const key = [dim, Math.floor(camera.x / 16), Math.floor(camera.z / 16), n, surfaceVersion, showAreas].join("|");
+  if (!region || key !== regionKey || (regionStale && t - regionAt > 300)) {
+    region = buildRegion(n);
+    relief.upload(region);
+    [regionKey, regionAt, regionStale] = [key, t, false];
+  }
+  // The land is drawn again only when it, or the eye, changed: people walking about move their
+  // marks, not a million triangles.
+  const drawing = [camera.x, camera.z, lookY, orbit.yaw, orbit.pitch, orbit.distance, size.w, size.h, dpr, regionAt, relief.mode, relief.hot, relief.cool, relief.sky].join();
+  if (drawing !== reliefDrawn || !reliefView) {
+    reliefView = relief.draw(orbit, size, dpr, [region.x0 - camera.x, -lookY, region.z0 - camera.z]);
+    reliefDrawn = drawing;
+  }
+  const view = reliefView;
+  const marks = [];
+  const here = (p: { world: string; dimension: string }): boolean => p.world === world?.id && p.dimension === dim;
+  for (const s of subjects.filter(here)) {
+    const at = project(view, size, s.x - camera.x, s.y + 2.6 - lookY, s.z - camera.z);
+    if (at) marks.push({ px: at[0], py: at[1] - 14, name: s.name, uuid: s.uuid, subject: true, live: s.live });
+  }
+  for (const e of showPlayers && world ? entities.in(world.id, dim, t).filter((e) => e.class === "player") : []) {
+    const at = project(view, size, e.x - camera.x, e.y + 2.6 - lookY, e.z - camera.z);
+    if (at) marks.push({ px: at[0], py: at[1] - 11, name: e.name, uuid: e.uuid, subject: false, live: e.left === null });
+  }
+  overlay.marks(size, dpr, marks);
+  // the tiles arrive one by one, and the ground under the eye settles
+  if (regionStale) invalidate();
+}
+/** Switch between the flat map and the land in three dimensions. */
+function setView3d(on: boolean): void {
+  if (on && !relief) {
+    try {
+      relief = new Relief($<HTMLCanvasElement>("relief"));
+    } catch (e) {
+      notice.replaceChildren(el("h2", { textContent: "The 3D view can't be drawn here" }), el("p", { textContent: e instanceof Error ? e.message : String(e) }));
+      notice.hidden = false;
+      on = false;
+    }
+    if (relief) {
+      if (paletteData) relief.setPalette(paletteData);
+      relief.setBiomes(biomes);
+      colourRelief();
+      // start from about what the flat map showed
+      orbit.distance = Math.min(700, Math.max(40, size.h / camera.scale / 0.73));
+    }
+  }
+  view3d = on;
+  document.body.classList.toggle("relief", on);
+  $("relief").hidden = !on;
+  $("terrain").hidden = on;
+  $("relief-mode").hidden = !on || !surface;
+  for (const r of document.querySelectorAll<HTMLInputElement>('input[name="view"]')) r.checked = (r.value === "relief") === on;
+  if (on) {
+    hover = null;
+    closeCard();
+  }
+  invalidate();
+}
+for (const r of document.querySelectorAll<HTMLInputElement>('input[name="view"]')) r.onchange = () => setView3d(r.value === "relief");
+for (const r of document.querySelectorAll<HTMLInputElement>('input[name="relief"]')) {
+  r.onchange = () => {
+    if (relief) relief.mode = r.value as ReliefMode;
+    invalidate();
+  };
+}
+/** Turn, tilt, move and zoom the land with the pointer: `dx`, `dy` in pixels. */
+function turnRelief(dx: number, dy: number, moving: boolean): void {
+  if (moving) {
+    const [mx, mz] = pan(orbit, size, dx, dy);
+    setCamera({ ...camera, x: camera.x + mx, z: camera.z + mz });
+  } else {
+    orbit = { ...orbit, yaw: orbit.yaw - dx * 0.006, pitch: Math.min(1.5, Math.max(0.12, orbit.pitch + dy * 0.005)) };
+    invalidate();
+  }
+}
+function zoomRelief(factor: number): void {
+  orbit = { ...orbit, distance: Math.min(900, Math.max(24, orbit.distance / factor)) };
+  invalidate();
 }
 
 function resize(): void {
@@ -373,6 +541,23 @@ function showStatus(next: Status | null): void {
     bar.style.setProperty("--share", `${(s * 100).toFixed(2)}%`);
     headline.replaceChildren(el("span", { className: "what", textContent: status.title ?? "Project" }), el("span", { className: "numeric", textContent: percent(s) }), bar);
   }
+  // the target surface is large and seldom changes: fetched when the status names a new version
+  const version = status?.surface?.version ?? "";
+  if (version !== surfaceVersion) {
+    surfaceVersion = version;
+    if (!version) surface = null;
+    else void api.surface().then((s) => {
+      if (surfaceVersion !== version || !Array.isArray(s?.rows)) return;
+      surface = s;
+      regionKey = "";
+      $("relief-mode").hidden = !view3d;
+      invalidate();
+    }, () => {
+      // asked for again with the next status
+      if (surfaceVersion === version) surfaceVersion = "";
+    });
+  }
+  $("relief-mode").hidden = !view3d || !surface;
   if (tab === "project") renderPanel();
   invalidate();
 }
@@ -792,7 +977,7 @@ mapEl.addEventListener("pointerdown", (e) => {
   if (pointers.size === 1) {
     drag = { x, y, moved: 0, pinch: 0 };
     clearTimeout(hold);
-    if (e.pointerType === "touch") hold = window.setTimeout(() => drag && drag.moved < 6 && pointers.size === 1 && openMenu(x, y), 550);
+    if (e.pointerType === "touch") hold = window.setTimeout(() => drag && drag.moved < 6 && pointers.size === 1 && !view3d && openMenu(x, y), 550);
   } else if (pointers.size === 2 && drag) {
     const [a, b] = [...pointers.values()] as [{ x: number; y: number }, { x: number; y: number }];
     drag.pinch = Math.hypot(a.x - b.x, a.y - b.y);
@@ -801,6 +986,23 @@ mapEl.addEventListener("pointerdown", (e) => {
 mapEl.addEventListener("pointermove", (e) => {
   const [x, y] = local(e);
   const p = pointers.get(e.pointerId);
+  if (p && drag && view3d) {
+    const [dx, dy] = [x - p.x, y - p.y];
+    drag.moved += Math.abs(dx) + Math.abs(dy);
+    if (pointers.size === 1) {
+      if (drag.moved > 3) turnRelief(dx, dy, e.shiftKey);
+    } else if (pointers.size === 2) {
+      // two fingers: each moves the land by half of what it travels, and their distance zooms
+      const other = [...pointers.entries()].find(([id]) => id !== e.pointerId)![1];
+      const [before, after] = [Math.hypot(p.x - other.x, p.y - other.y), Math.hypot(x - other.x, y - other.y)];
+      turnRelief(dx / 2, dy / 2, true);
+      if (before > 0 && after > 0) zoomRelief(after / before);
+    }
+    p.x = x;
+    p.y = y;
+    return;
+  }
+  if (view3d) return;
   if (p && drag) {
     if (pointers.size === 1) {
       drag.moved += Math.abs(x - p.x) + Math.abs(y - p.y);
@@ -848,18 +1050,20 @@ mapEl.addEventListener(
     e.preventDefault();
     const [x, y] = local(e);
     const step = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaY;
+    if (view3d) return zoomRelief(Math.exp(-step * (e.ctrlKey ? 0.01 : 0.0018)));
     setCamera(zoomAt(camera, size, x, y, Math.exp(-step * (e.ctrlKey ? 0.01 : 0.0018))), { keepFollow: follow });
     closeCard();
   },
   { passive: false },
 );
 mapEl.addEventListener("dblclick", (e) => {
+  if (view3d) return;
   const [x, y] = local(e);
   setCamera(zoomAt(camera, size, x, y, 2));
 });
 mapEl.addEventListener("contextmenu", (e) => {
   e.preventDefault();
-  if (embedded) return;
+  if (embedded || view3d) return;
   const [x, y] = local(e);
   openMenu(x, y);
 });
@@ -889,8 +1093,8 @@ document.addEventListener("pointerdown", (e) => {
   if (!menu.hidden && !menu.contains(e.target as Node)) menu.hidden = true;
 });
 
-$("zoom-in").onclick = () => setCamera(zoomAt(camera, size, size.w / 2, size.h / 2, 1.6), { keepFollow: follow });
-$("zoom-out").onclick = () => setCamera(zoomAt(camera, size, size.w / 2, size.h / 2, 1 / 1.6), { keepFollow: follow });
+$("zoom-in").onclick = () => (view3d ? zoomRelief(1.6) : setCamera(zoomAt(camera, size, size.w / 2, size.h / 2, 1.6), { keepFollow: follow }));
+$("zoom-out").onclick = () => (view3d ? zoomRelief(1 / 1.6) : setCamera(zoomAt(camera, size, size.w / 2, size.h / 2, 1 / 1.6), { keepFollow: follow }));
 $("zoom-fit").onclick = fit;
 /** The layers stay open while the map is looked at, on a wide screen. On a narrow one they cover
  * it, so touching the map puts them away. */
@@ -1104,7 +1308,11 @@ async function start(): Promise<void> {
       at += count;
     });
   }
-  if (palette) renderer.setPalette(palette);
+  if (palette) {
+    paletteData = palette;
+    renderer.setPalette(palette);
+    relief?.setPalette(palette);
+  }
   api.events({
     subjects(list) {
       subjects = list;
@@ -1179,11 +1387,14 @@ async function start(): Promise<void> {
   void loadContainers();
   biomes = await api.biomes(world.id).catch(() => []);
   renderer.setBiomes(biomes);
+  relief?.setBiomes(biomes);
   const dims = $<HTMLSelectElement>("dimension");
   dims.replaceChildren(...world.dimensions.map((d) => el("option", { value: d.id, textContent: named(d.name.replace(/^minecraft:/, "").replace(/^the_/, "")) })));
   dims.hidden = world.dimensions.length < 2;
   const from = parseHash(location.hash);
   const startDim = from && world.dimensions.some((d) => d.id === from.dim) ? from.dim : (world.dimensions.find((d) => d.name === "minecraft:overworld") ?? world.dimensions[0]!).id;
+  // `?view=3d` opens on the land in three dimensions
+  if (params.get("view") === "3d") setView3d(true);
   await openDimension(startDim, from?.dim === startDim ? from.camera : pin ? { x: pin.x, z: pin.z, scale: 2 } : undefined);
   const explore = params.get("explore");
   if (explore && info.sets.some((s) => s.name === explore)) {

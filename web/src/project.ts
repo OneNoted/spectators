@@ -38,6 +38,16 @@ export interface Status {
   history?: History;
   subjects?: StatusSubject[];
   areas?: Area[];
+  /** The surface the work is heading for. Its heights come separately (`/api/status/surface`); `version` changes when they do. */
+  surface?: { world?: string; dimension?: string; x0: number; z0: number; version?: string };
+}
+/** A target surface: the y of the top block per column, rows going south from z0, columns east from x0; null where the project has no say. */
+export interface Surface {
+  world?: string;
+  dimension?: string;
+  x0: number;
+  z0: number;
+  rows: (number | null)[][];
 }
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}, children: (Node | string)[] = []): HTMLElementTagNameMap[K] => {

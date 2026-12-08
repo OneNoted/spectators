@@ -246,6 +246,46 @@ export class Overlay {
     for (const subject of s.subjects) this.subject(s, subject);
   }
 
+  /** Over the land in three dimensions: who is where, already placed on the screen. Nothing else of the flat map's signs is drawn. */
+  marks(size: Size, dpr: number, list: { px: number; py: number; name: string | null; uuid?: string | null; subject: boolean; live: boolean }[]): void {
+    const { ctx } = this;
+    const [w, h] = [Math.round(size.w * dpr), Math.round(size.h * dpr)];
+    if (this.canvas.width !== w || this.canvas.height !== h) {
+      this.canvas.width = w;
+      this.canvas.height = h;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, size.w, size.h);
+    this.hits = [];
+    this.taken = list.map((m) => [m.px - 14, m.py - 14, m.px + 14, m.py + 14]);
+    for (const m of list) {
+      const colour = m.subject ? (m.live ? look.subject : look.thing) : look.player;
+      const face = head(m.uuid);
+      const side = m.subject ? 24 : 18;
+      // a pin down to where they stand
+      ctx.beginPath();
+      ctx.moveTo(m.px, m.py + side / 2);
+      ctx.lineTo(m.px, m.py + side / 2 + 10);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = look.ink;
+      ctx.stroke();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = colour;
+      ctx.stroke();
+      if (face) drawHead(ctx, face, m.px, m.py, side, colour);
+      else {
+        ctx.beginPath();
+        ctx.arc(m.px, m.py, side / 2.6, 0, Math.PI * 2);
+        ctx.fillStyle = colour;
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = look.ink;
+        ctx.stroke();
+      }
+      if (m.name) this.name(m.name, m.px, m.py, side / 2 + 2, m.live ? look.paper : look.thing);
+    }
+  }
+
   /** A project's boxes: what is still to do is shaded, the more the darker; what is done keeps a thin line. */
   private areas(s: Scene): void {
     const { ctx } = this;

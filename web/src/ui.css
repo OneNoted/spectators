@@ -316,6 +316,15 @@ button.tag[aria-pressed="false"] {
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-pill);
 }
+/* over the map it needs a ground of its own */
+.seg.float {
+  border-color: transparent;
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-overlay);
+}
+.seg.float > * {
+  min-height: 2.375rem;
+}
 .seg > * {
   flex: 1;
   position: relative;
