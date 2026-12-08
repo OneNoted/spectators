@@ -1,6 +1,6 @@
 // The map page: state, input and the panels around the map.
 
-import { Api, type ArchiveHealth, type Biome, type Blocks, type Carried, type Cell, type Grid, type Info, type Marker, type Stored, type Structure, type Subject, type World } from "./api";
+import { Api, type ArchiveHealth, type Biome, type Blocks, type Carried, type Cell, type Herd, type Grid, type Info, type Marker, type Stored, type Structure, type Subject, type World } from "./api";
 import { age, bounds, clampScale, formatHash, levelFor, parseHash, scaleBar, toScreen, toWorld, zoomAt, type Camera, type Size } from "./camera";
 import { Entities, type Entity } from "./entities";
 import { Renderer, type GpuTile, type Layer } from "./gl";
@@ -635,6 +635,8 @@ function renderPanel(): void {
     if (people.length) out.push(el("h2", { textContent: "Players" }), el("ul", { className: "places" }, people));
     const things = q.length < 2 ? [] : itemRows(q);
     if (things.length) out.push(el("h2", { textContent: "Items" }), el("ul", { className: "places" }, things));
+    const animals = q.length < 2 ? [] : herdRows(q);
+    if (animals.length) out.push(el("h2", { textContent: "Animals, where last seen" }), el("ul", { className: "places" }, animals));
     if (tab === "found" && !q) {
       if (!structures.length) out.push(el("p", { textContent: "No structures found in the stored chunks yet. They're recognised from what's in a chunk: bells, bookshelves, spawners, portal frames and more." }));
       else {
@@ -662,7 +664,7 @@ function renderPanel(): void {
     const found = structures.filter((s) => !hiddenKinds.has(s.kind) && (!q || label(s.kind).includes(q) || s.detail.includes(q))).sort((a, b) => distance(a.x, a.z) - distance(b.x, b.z));
     const items = [...pins.map(markerRow), ...found.slice(0, 80).map(structureRow)];
     if (items.length) out.push(...(q ? [el("h2", { textContent: "Places" })] : []), el("ul", { className: "places" }, items));
-    else if (q && !people.length && !things.length) out.push(el("p", { textContent: `Nothing called "${query.trim()}" yet. Try a kind of place, like village or spawner, an item like iron, or coordinates like 120 -340.` }));
+    else if (q && !people.length && !things.length && !animals.length) out.push(el("p", { textContent: `Nothing called "${query.trim()}" yet. Try a kind of place, like village or spawner, an item like iron, or coordinates like 120 -340.` }));
   } else if (tab === "project") {
     out.push(...projectPanel(status, Date.now() / 1000, showSubject));
   } else if (tab === "pins") {
@@ -720,6 +722,39 @@ const within = (c: Stored): [string, number][] => [...c.items, ...(c.packed ?? [
 const several = (names: string[]): string => (names.length > 2 ? `${names.slice(0, 2).join(", ")} and ${names.length - 2} more` : names.join(" and "));
 const boxName = (c: Stored): string => (c.owner ? `${c.by}'s ender chest` : (c.title ?? label(c.block)));
 /** Where an item is: on the players being watched, then in the containers they have looked into, the most first. */
+/** Where animals of a kind were last seen, the most recent first: asked for when someone searches. */
+let herds: Herd[] = [];
+let herdsAt = 0;
+function herdRows(q: string): HTMLElement[] {
+  if (!world) return [];
+  // the list is small and changes slowly: fetched again when a search finds it a minute old
+  if (Date.now() - herdsAt > 60_000) {
+    herdsAt = Date.now();
+    const w = world.id;
+    void api.herds(w).then((list) => {
+      if (world?.id !== w) return;
+      herds = list;
+      if (query.trim().length >= 2 && tab !== "explore") renderPanel();
+    }, () => {});
+  }
+  const now = Date.now() / 1000;
+  return herds
+    .filter((h) => label(h.kind).includes(q))
+    .slice(0, 40)
+    .map((h) => {
+      const [x, y, z] = h.at;
+      const mark = el("img", { className: "who face", alt: "", width: 20, height: 20 });
+      const url = headUrl(mobSkin(h.kind));
+      if (url) mark.src = url;
+      const sign = url ? mark : el("span", { className: "who creature" });
+      const seen = now - h.seen < 90 ? "there now" : `seen ${age(now - h.seen)}`;
+      const go = (): void => {
+        if (h.dimension !== dim) return void openDimension(h.dimension, { x, z, scale: Math.max(camera.scale, 3) });
+        flyTo(x, z, 3);
+      };
+      return el("li", {}, [row(sign, `${fmt(h.count)} ${label(h.kind)}`, `${seen}, at ${fmt(x)}, ${fmt(y)}, ${fmt(z)}`, where({ x, z, dimension: h.dimension }), go)]);
+    });
+}
 function itemRows(q: string): HTMLElement[] {
   if (!world) return [];
   const rows: [number, HTMLElement][] = [];

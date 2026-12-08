@@ -164,6 +164,10 @@ async fn containers(State(a): State<App>, Path(w): Path<String>) -> Json<Value> 
     Json(Value::Array(a.hub.containers.of(&w).iter().map(|c| c.json()).collect()))
 }
 /// What each subject in a world is carrying right now.
+/// Where animals were last seen in a world, the most recent first.
+async fn herds(State(a): State<App>, Path(w): Path<String>) -> Json<Value> {
+    Json(json!(a.map.herds.lock().unwrap().of(&w)))
+}
 async fn carried(State(a): State<App>, Path(w): Path<String>) -> Json<Value> {
     Json(carrying(&a.hub).into_iter().filter(|c| c["world"] == *w).collect())
 }
@@ -572,6 +576,7 @@ pub(super) fn router(
         .route("/api/w/{world}/biomes", get(biomes))
         .route("/api/w/{world}/containers", get(containers))
         .route("/api/w/{world}/carried", get(carried))
+        .route("/api/w/{world}/herds", get(herds))
         .route("/api/w/{world}/{dim}/markers", get(markers).post(add))
         .route("/api/markers/{id}", put(update).delete(delete))
         .route("/api/w/{world}/{dim}/tile/{level}/{x}/{z}", get(tile))
@@ -599,6 +604,22 @@ pub async fn serve(listener: tokio::net::TcpListener, map: Arc<Map>, hub: Arc<Hu
             ticks += 1;
             if ticks.is_multiple_of(4) {
                 let next = tracker.scene(&hub, now());
+                // where the animals are, for later; written down once a minute
+                let watchers: Vec<_> = hub
+                    .feeds
+                    .iter()
+                    .filter_map(|feed| {
+                        let w = feed.world.state();
+                        let pose = w.pose.filter(|_| w.ready)?;
+                        Some((w.terrain.world()?.clone(), Arc::<str>::from(dir(&w.dimension)), pose.x, pose.z))
+                    })
+                    .collect();
+                let mut herds = map.herds.lock().unwrap();
+                herds.note(&next, &watchers, now());
+                if ticks.is_multiple_of(240) {
+                    herds.save();
+                }
+                drop(herds);
                 scene.send_if_modified(|current| {
                     let changed = **current != next;
                     if changed {

@@ -43,6 +43,8 @@ pub struct Map {
     worker: Mutex<Option<Worker>>,
     palette: Bytes,
     blocks: Value,
+    /// Where animals were last seen.
+    herds: Mutex<live::Herds>,
 }
 
 fn readonly(root: &Path) -> Result<Connection> {
@@ -85,6 +87,7 @@ impl Map {
         })?;
         Ok((
             Arc::new(Self {
+                herds: Mutex::new(live::Herds::load(&root.join("herds.json"))),
                 root,
                 cfg: cfg.map.clone(),
                 archive,
