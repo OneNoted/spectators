@@ -1,6 +1,7 @@
 // The map server's HTTP API (see src/map/http.rs).
 
 import type { EntityDelta } from "./entities";
+import type { Activity } from "./activity";
 import type { Status, Surface } from "./project";
 
 export interface Dimension {
@@ -44,6 +45,8 @@ export interface Info {
   heads: string | null;
   /** Whether the site reports on a project (`/api/status`). */
   status?: boolean;
+  /** Whether it says what the subjects are doing (`/api/activity`). */
+  activity?: boolean;
   /** Whether the site has a 3D viewer of its own (`view/#<subject>`, see the README). */
   viewer?: boolean;
 }
@@ -178,6 +181,7 @@ export class Api {
   tiles = (world: string, dim: string) => this.json<{ tiles: TileRef[] }>(`${this.dim(world, dim)}/tiles`);
   status = () => this.json<Status>("/api/status");
   surface = () => this.json<Surface>("/api/status/surface");
+  activity = () => this.json<Activity>("/api/activity");
   async tile(world: string, dim: string, [level, x, z, version]: TileRef, signal?: AbortSignal): Promise<ArrayBuffer> {
     const r = await fetch(`${this.base}${this.dim(world, dim)}/tile/${level}/${x}/${z}?v=${version}`, { signal });
     if (!r.ok) throw new Error(`tile ${level}/${x}/${z}: ${r.status}`);
@@ -209,6 +213,7 @@ export class Api {
     markers(e: { world: string; dimension: string }): void; containers(): void; carried(list: Carried[]): void;
     archive(e: ArchiveHealth): void;
     status(s: Status): void;
+    activity(a: Activity): void;
     resync(): void;
     /** Once a second: whether the stream is alive, and how long ago (ms) anything was last heard. */
     link?(state: Link, silent: number): void;
@@ -238,6 +243,7 @@ export class Api {
       next.addEventListener("carried", said<Carried[]>(on.carried));
       next.addEventListener("archive", said<ArchiveHealth>(on.archive));
       next.addEventListener("status", said<Status>(on.status));
+      next.addEventListener("activity", said<Activity>(on.activity));
       next.addEventListener("beat", said(() => {}));
       // we fell behind (or the connection dropped and came back): some updates were missed
       next.addEventListener("resync", said(() => on.resync()));

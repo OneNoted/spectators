@@ -30,6 +30,13 @@
   --key-line: light-dark(#b3d0ff, #27447c);
   --key-text: light-dark(#1f5bd1, #a9cbff);
 
+  /* states: going well, on the way, waiting; danger is below */
+  --ok-soft: light-dark(#dcf7e1, #0c2a14);
+  --ok-text: light-dark(#00793b, #98e2a9);
+  --info-soft: light-dark(#e3f1ff, #0b1c3f);
+  --info-text: light-dark(#145cd0, #acd1ff);
+  --warn-soft: light-dark(#fef0af, #2e1f00);
+  --warn-text: light-dark(#895900, #f9c700);
   --danger: light-dark(#d33c3c, #ff6b6b);
   --danger-soft: light-dark(#fde8e8, #3a1212);
   --danger-text: light-dark(#b02a2a, #ffb3b3);
@@ -408,6 +415,36 @@ button.tag[aria-pressed="false"] {
   margin: 0;
   accent-color: var(--key);
   cursor: pointer;
+}
+
+/* ---- chip: a state in a word, coloured by what kind of state it is (data-tone) */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.375rem;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: var(--type-small);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+.chip[data-tone="work"] {
+  background: var(--ok-soft);
+  color: var(--ok-text);
+}
+.chip[data-tone="move"] {
+  background: var(--info-soft);
+  color: var(--info-text);
+}
+.chip[data-tone="wait"] {
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+.chip[data-tone="danger"] {
+  background: var(--danger-soft);
+  color: var(--danger-text);
 }
 
 /* ---- bar: how far along something is; set --share to a percentage */

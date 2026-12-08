@@ -1,5 +1,6 @@
 // The map page: state, input and the panels around the map.
 
+import { chip, doingDetails, strokes, wording, type Activity, type Doing } from "./activity";
 import { Api, type ArchiveHealth, type Biome, type Blocks, type Carried, type Cell, type Herd, type Grid, type Info, type Marker, type Stored, type Structure, type Subject, type World } from "./api";
 import { age, bounds, clampScale, formatHash, levelFor, parseHash, scaleBar, TILE, toScreen, toWorld, zoomAt, type Camera, type Size } from "./camera";
 import { Entities, Glides, type Entity } from "./entities";
@@ -124,6 +125,15 @@ type Tab = "found" | "pins" | "explore" | "project";
 /** What the site reports about a project, if it does. */
 let status: Status | null = null;
 let showAreas = true;
+/** What the subjects are doing right now, if the site says. */
+let activity: Activity | null = null;
+let activityWords = "";
+let activityHeard = 0;
+/** After this long without a word, what the subjects were doing is no longer what they are doing. */
+const ACTIVITY_STALE_MS = 60_000;
+let showRoutes = true;
+const doingHere = (): Doing[] => (activity?.subjects ?? []).filter((d) => d?.name && (!d.world || d.world === world?.id) && (!d.dimension || d.dimension.replace(/[:/]/g, "_") === dim));
+const doingOf = (name: string): Doing | undefined => (activity?.subjects ?? []).find((d) => d?.name?.toLowerCase() === name.toLowerCase());
 let tab = "found" as Tab;
 let query = "";
 let fitted = false;
@@ -220,6 +230,7 @@ function frame(): void {
     subjects: shown(subjects.filter((s) => s.world === world?.id && s.dimension === dim), t),
     entities: world ? entities.in(world.id, dim, t).filter(wanted) : [],
     below,
+    strokes: showRoutes ? doingHere().flatMap((d) => strokes(d, (x, _y, z) => toScreen(camera, size, x, z), () => 0)) : [],
     design: showDesign && designImage && surface && sameDimension(surface.dimension) && (!surface.world || surface.world === world?.id) ? { image: designImage, x0: surface.x0, z0: surface.z0 } : null,
     areas: showAreas && world ? (status?.areas ?? []).filter((a) => Array.isArray(a?.box) && a.box.length === 4 && (!a.world || a.world === world!.id) && (!a.dimension || a.dimension.replace(/[:/]/g, "_") === dim)) : [],
     containers: showContainers ? stored.filter((c) => !c.owner && c.dimension === dim) : [],
@@ -343,6 +354,25 @@ function buildRegion(n: number): Region {
   }
   return { x0, z0, n, cells, target, colours };
 }
+/** The y of the ground's top block at a column, from the loaded tiles. */
+function heightAt(x: number, z: number): number | null {
+  const hit = tiles.at(Math.floor(x), Math.floor(z));
+  return hit && hit.tile.data.block[hit.index] !== UNKNOWN ? hit.tile.data.height[hit.index]! : null;
+}
+/** Take in what the subjects are doing. The lines are drawn again; the words only when they changed. */
+function showActivity(next: Activity | null): void {
+  activity = next && typeof next === "object" ? next : null;
+  activityHeard = performance.now();
+  $("tab-project").hidden = !status && !activity?.subjects?.length;
+  $("opt-routes-row").hidden = !activity?.subjects?.length;
+  const words = wording(activity);
+  if (words !== activityWords) {
+    activityWords = words;
+    if (tab === "project") renderPanel();
+    if (selected?.type === "subject") select(selected);
+  }
+  touch();
+}
 /** The subject the 3D view follows, if it does. */
 const following = (): Subject | null => (view3d && follow && subject?.live && subject.world === world?.id && subject.dimension === dim ? subject : null);
 /** Whom to follow: a button per subject here, and one to let go. */
@@ -421,7 +451,11 @@ function drawRelief(t: number, dpr: number): void {
     const at = project(view, size, e.x - camera.x, e.y + 1 - lookY, e.z - camera.z);
     if (at) marks.push({ px: at[0], py: at[1], name: null, subject: false, live: true, creature: e.class === "monster" ? ("monster" as const) : ("animal" as const) });
   }
-  overlay.marks(size, dpr, marks);
+  // routes and work areas lie on the land: each point at its own height
+  const lines = showRoutes
+    ? doingHere().flatMap((d) => strokes(d, (x, y, z) => project(view, size, x - camera.x, y - lookY, z - camera.z), (x, z) => heightAt(x, z) ?? lookY))
+    : [];
+  overlay.marks(size, dpr, lines, marks);
   // Tiles arrive one by one and blocks change: the land is taken in again a little later, not
   // by drawing every frame until then.
   if (regionStale && !regionTimer) {
@@ -644,7 +678,7 @@ function showStatus(next: Status | null): void {
   status = next && typeof next === "object" ? next : null;
   const headline = $<HTMLButtonElement>("headline");
   const s = share(status?.progress);
-  $("tab-project").hidden = !status;
+  $("tab-project").hidden = !status && !activity?.subjects?.length;
   $("opt-project-row").hidden = !status?.areas?.length;
   headline.hidden = !status || s === null || embedded;
   if (status && s !== null) {
@@ -731,7 +765,7 @@ function renderPanel(): void {
     if (items.length) out.push(...(q ? [el("h2", { textContent: "Places" })] : []), el("ul", { className: "places" }, items));
     else if (q && !people.length && !things.length && !animals.length) out.push(el("p", { textContent: `Nothing called "${query.trim()}" yet. Try a kind of place, like village or spawner, an item like iron, or coordinates like 120 -340.` }));
   } else if (tab === "project") {
-    out.push(...projectPanel(status, Date.now() / 1000, showSubject));
+    out.push(...projectPanel(status, Date.now() / 1000, showSubject, activity?.subjects ?? []));
   } else if (tab === "pins") {
     if (!markers.length) out.push(el("p", { textContent: info?.can_edit === false ? "No pins yet." : "No pins yet. Right-click the map (or press and hold) where you want one." }));
     else out.push(el("ul", { className: "places" }, [...markers].sort((a, b) => distance(a.x, a.z) - distance(b.x, b.z)).map(markerRow)));
@@ -955,7 +989,9 @@ function select(hit: Hit | null, fly = false): void {
     if (hit.item.note) body.push(el("p", { textContent: hit.item.note }));
   } else if (hit.type === "subject") {
     const s = hit.item;
-    body.push(el("h3", { textContent: s.name }), el("p", { textContent: s.live ? "Playing now" : "Last seen here" }));
+    const act = s.live ? doingOf(s.name) : undefined;
+    body.push(el("h3", { textContent: s.name }), act ? el("p", {}, [chip(act)]) : el("p", { textContent: s.live ? "Playing now" : "Last seen here" }));
+    if (act) body.push(...doingDetails(act));
     if (s.live && info?.join) body.push(el("p", {}, ["To watch in Minecraft, join ", el("code", { textContent: info.join }), ` and take ${s.name}'s portal.`]));
     const pockets = carried.find((k) => k.world === s.world && k.name === s.name);
     if (s.live && pockets?.items.length) body.push(el("h4", { textContent: "Carrying" }), itemList(pockets.items));
@@ -1299,6 +1335,7 @@ const overIt: [string, (on: boolean) => void][] = [
   ["opt-containers", (on) => (showContainers = on)],
   ["opt-project", (on) => (showAreas = on)],
   ["opt-design", (on) => (showDesign = on)],
+  ["opt-routes", (on) => (showRoutes = on)],
 ];
 // what the viewer switched off stays off the next time they open the map
 const hiddenMarks = new Set((recall("spectators.hidden") ?? "").split(",").filter(Boolean));
@@ -1395,6 +1432,7 @@ async function start(): Promise<void> {
     info = await api.info();
     showArchiveHealth(info.archive);
     if (info.status) void api.status().then(showStatus, () => {});
+    if (info.activity) void api.activity().then(showActivity, () => showActivity(null));
   } catch (e) {
     notice.replaceChildren(el("h2", { textContent: "The map server isn't answering" }), el("p", { textContent: `${e instanceof Error ? e.message : String(e)}. Check that spectators is running, then reload.` }));
     notice.hidden = false;
@@ -1536,6 +1574,7 @@ async function start(): Promise<void> {
     },
     archive: showArchiveHealth,
     status: showStatus,
+    activity: showActivity,
     link(state, silent) {
       // said only when something is wrong: a map that is live says so by moving
       const mark = $("link");
@@ -1554,6 +1593,10 @@ async function start(): Promise<void> {
       scheduleStructures();
     },
   });
+  // a writer that went quiet: its routes leave the map
+  setInterval(() => {
+    if (activity && performance.now() - activityHeard > ACTIVITY_STALE_MS) showActivity(null);
+  }, 5_000);
   // "seen 3 minutes ago" keeps counting while nothing else changes
   setInterval(() => {
     if (tab === "found" && world && entities.players(world.id, performance.now()).some((p) => p.left !== null)) renderPanel();

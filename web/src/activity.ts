@@ -1,0 +1,156 @@
+// What the subjects are doing right now (the `activity` file named in the configuration): the
+// route each one follows, where it is heading, the area it works in, where it has just been, its
+// state and its last actions. The map draws it; what the words are is the site's business.
+
+/** How a step of a route is taken. */
+export type StepKind = "walk" | "jump" | "drop" | "dig" | "place" | "swim" | "climb";
+/** What kind of state it is, for its colour: working, on the way, waiting, in trouble, or nothing. */
+export type Tone = "work" | "move" | "wait" | "danger" | "idle";
+export interface Doing {
+  /** The feed's name. */
+  name: string;
+  world?: string;
+  dimension?: string;
+  /** A word or two: "digging", "walking to work". */
+  state?: string;
+  tone?: Tone;
+  /** Why, when that isn't obvious: what it waits for, what went wrong. */
+  reason?: string;
+  /** The item in its hand, as the game names it. */
+  holding?: string;
+  /** Where it is heading, once that is known. */
+  target?: [number, number, number];
+  /** The cells of the route it follows, in order, each with how the step there is taken. */
+  route?: [number, number, number, StepKind?][];
+  /** Which cell of `route` it is on. */
+  at?: number;
+  /** The box it works in: `[x0, z0, x1, z1]`, both corners included. */
+  area?: [number, number, number, number];
+  /** Where it has just been, oldest first. */
+  trail?: [number, number, number][];
+  /** The last things it did, newest first. */
+  recent?: { text: string; seconds?: number; ok?: boolean }[];
+}
+export interface Activity {
+  /** Unix seconds. */
+  updated?: number;
+  subjects?: Doing[];
+}
+
+/** Which of the marks' colours a step is drawn in: digging and placing stand out from walking. */
+export const STEP_COLOUR: Record<StepKind, "paper" | "player" | "monster" | "chest" | "subject" | "thing"> = {
+  walk: "paper",
+  jump: "player",
+  climb: "player",
+  dig: "monster",
+  place: "chest",
+  swim: "subject",
+  drop: "thing",
+};
+/** A line to draw over the land, already placed on the screen. */
+export interface Stroke {
+  points: [number, number][];
+  colour: "paper" | "player" | "monster" | "chest" | "subject" | "thing";
+  width: number;
+  alpha: number;
+  dash?: number[];
+  /** Close the line into a shape and tint it. */
+  fill?: number;
+  /** A ring at its last point: where it ends. */
+  ring?: boolean;
+}
+
+/** One subject's route, target, area and trail as lines. `place` puts a world point on the screen,
+ * or says it can't be (behind the eye). Runs of the same kind of step are one line. */
+export function strokes(d: Doing, place: (x: number, y: number, z: number) => [number, number] | null, ground: (x: number, z: number) => number): Stroke[] {
+  const out: Stroke[] = [];
+  const line = (cells: [number, number, number][], rest: Omit<Stroke, "points">): void => {
+    let points: [number, number][] = [];
+    const end = (): void => {
+      if (points.length > 1 || (rest.ring && points.length)) out.push({ points, ...rest });
+      points = [];
+    };
+    for (const [x, y, z] of cells) {
+      const at = place(x, y, z);
+      if (at) points.push(at);
+      else end();
+    }
+    end();
+  };
+  if (d.area?.length === 4) {
+    const [x0, z0, x1, z1] = [Math.min(d.area[0], d.area[2]), Math.min(d.area[1], d.area[3]), Math.max(d.area[0], d.area[2]) + 1, Math.max(d.area[1], d.area[3]) + 1];
+    // the box follows the ground it lies on, a point every few blocks
+    const edge: [number, number, number][] = [];
+    const walk = (ax: number, az: number, bx: number, bz: number): void => {
+      const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 4));
+      for (let i = 0; i < n; i++) edge.push([ax + ((bx - ax) * i) / n, 0, az + ((bz - az) * i) / n]);
+    };
+    walk(x0, z0, x1, z0);
+    walk(x1, z0, x1, z1);
+    walk(x1, z1, x0, z1);
+    walk(x0, z1, x0, z0);
+    edge.push([x0, 0, z0]);
+    line(edge.map(([x, , z]) => [x, ground(x, z) + 1.1, z]), { colour: "subject", width: 1.5, alpha: 0.9, dash: [6, 4], fill: 0.07 });
+  }
+  const mid = ([x, y, z]: [number, number, number, ...unknown[]]): [number, number, number] => [x + 0.5, y + 0.2, z + 0.5];
+  if (d.trail?.length) line(d.trail.map((p) => [p[0], p[1] + 0.2, p[2]]), { colour: "paper", width: 2, alpha: 0.4 });
+  const route = d.route ?? [];
+  const from = Math.max(0, Math.min(route.length - 1, d.at ?? 0));
+  // what is still ahead, a line per run of steps of one kind; each run starts where the last ended
+  for (let i = from; i < route.length - 1; ) {
+    const kind = route[i + 1]![3] ?? "walk";
+    let j = i + 1;
+    while (j < route.length - 1 && (route[j + 1]![3] ?? "walk") === kind) j++;
+    line(route.slice(i, j + 1).map(mid), { colour: STEP_COLOUR[kind] ?? "paper", width: 3, alpha: 0.95 });
+    i = j;
+  }
+  // only a target that was named: a route may be planned a stretch at a time, and its end is then not where it is going
+  if (d.target?.length === 3) line([mid(d.target)], { colour: "subject", width: 2, alpha: 1, ring: true });
+  return out;
+}
+
+const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}, children: (Node | string)[] = []): HTMLElementTagNameMap[K] => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
+const took = (seconds: number): string => (seconds < 90 ? `${Math.round(seconds)} s` : seconds < 5400 ? `${Math.round(seconds / 60)} min` : `${(seconds / 3600).toFixed(1)} h`);
+
+/** The state as a small coloured mark with its word. */
+export function chip(d: Doing): HTMLElement {
+  const c = el("span", { className: "chip", textContent: d.state ?? "idle" });
+  c.dataset.tone = d.tone ?? "idle";
+  if (d.reason) c.title = d.reason;
+  return c;
+}
+/** What is said about one subject besides its chip: why, what it holds, what the route ahead takes, and what it last did. */
+export function doingDetails(d: Doing): Node[] {
+  const out: Node[] = [];
+  if (d.reason) out.push(el("p", { className: "small muted", textContent: d.reason }));
+  const facts: string[] = [];
+  if (d.holding) facts.push(`holding ${d.holding.replace(/^minecraft:/, "").replace(/_/g, " ")}`);
+  const ahead = (d.route ?? []).slice((d.at ?? 0) + 1);
+  if (ahead.length) {
+    const counts = new Map<string, number>();
+    for (const step of ahead) counts.set(step[3] ?? "walk", (counts.get(step[3] ?? "walk") ?? 0) + 1);
+    const odd = [...counts].filter(([kind]) => kind !== "walk").map(([kind, n]) => `${n} ${kind}`);
+    facts.push(`${ahead.length} steps to go${odd.length ? ` (${odd.join(", ")})` : ""}`);
+  }
+  if (facts.length) out.push(el("p", { className: "small", textContent: facts.join(" · ") }));
+  if (d.recent?.length) {
+    out.push(
+      el(
+        "ol",
+        { className: "recent small" },
+        d.recent.slice(0, 6).map((r) => {
+          const row = el("li", {}, [el("span", { textContent: r.text }), el("span", { className: "numeric muted", textContent: r.seconds === undefined ? "" : took(r.seconds) })]);
+          if (r.ok === false) row.dataset.failed = "";
+          return row;
+        }),
+      ),
+    );
+  }
+  return out;
+}
+/** What of an activity is words: when this changes the panel is written again, and not when someone only took a step. */
+export const wording = (a: Activity | null): string => JSON.stringify((a?.subjects ?? []).map((d) => [d.name, d.state, d.tone, d.reason, d.holding, d.recent, Math.ceil(((d.route?.length ?? 0) - (d.at ?? 0)) / 10)]));

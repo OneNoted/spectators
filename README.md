@@ -210,6 +210,44 @@ Every field is optional:
 
 Anyone who can open the map can read the file, so put nothing in it that they shouldn't see.
 
+### What the subjects are doing
+
+A second file, named in `[map] activity`, says what each subject is doing right now. It is meant to be rewritten often, about once a second, by whatever drives the subjects; the map tells every open page within half a second of a change. Write it the same way: to a temporary name, then rename.
+
+```json
+{
+  "updated": 1767225600,
+  "subjects": [
+    {
+      "name": "bot-a",
+      "dimension": "minecraft:overworld",
+      "state": "walking to work",
+      "tone": "move",
+      "reason": "to the west corner of the dig",
+      "holding": "iron_pickaxe",
+      "route": [[-40, 70, 12, "walk"], [-41, 70, 12, "walk"], [-42, 71, 12, "jump"], [-43, 71, 12, "dig"]],
+      "at": 1,
+      "target": [-60, 70, 8],
+      "area": [-64, -32, -49, -17],
+      "trail": [[-36.5, 70, 12.5], [-38.2, 70, 12.5]],
+      "recent": [{ "text": "dug 14 blocks", "seconds": 9 }, { "text": "walked 31 blocks", "seconds": 7, "ok": false }]
+    }
+  ]
+}
+```
+
+Every field but `name` is optional, and `name` is the feed's name.
+
+- `state` is a word or two, shown as a chip on the subject's card and in the *Project* tab. `tone` colours it: `work`, `move`, `wait`, `danger` or `idle`. `reason` is the line under it: what it is waiting for, where it is going.
+- `route` is the cells of the path it follows, in order, each with how the step there is taken: `walk`, `jump`, `drop`, `dig`, `place`, `swim` or `climb`. `at` is the cell it is on. The map draws what is still ahead as a line, coloured by the kind of step, so a route that digs or climbs where it could walk shows at a glance.
+- `target` is where it is heading, drawn as a ring. Leave it out while that isn't known: a route planned a stretch at a time doesn't end where the trip does.
+- `area` is the box it works in, `[x0, z0, x1, z1]`, both corners included, drawn as a dashed outline.
+- `trail` is where it has just been, oldest first, drawn as a faint line.
+- `recent` is the last things it did, newest first, each with how long it took; `"ok": false` marks one that failed. Six are shown.
+- A file that isn't a JSON object, or is larger than 256 KiB, is ignored. One that hasn't been rewritten for a minute is taken as stale and its lines leave the map, so rewrite it every few seconds even when nothing changed.
+
+The flat map and the [3D view](#the-land-in-three-dimensions) both draw it, and *Routes and work areas* in the layers turns the lines off. `GET /api/activity` returns the file as it is, and the event stream sends it as `activity` whenever it changes, for anything else that wants to draw it. As with the project's file, anyone who can open the map can read it.
+
 ## Sharing it
 
 By default spectators listens on loopback only. Before letting other people in:

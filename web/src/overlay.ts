@@ -3,6 +3,7 @@
 import type { Cell, Grid, Marker, Stored, Structure, Subject } from "./api";
 import { age, bounds, toScreen, type Camera, type Size } from "./camera";
 import type { Entity, EntityClass } from "./entities";
+import type { Stroke } from "./activity";
 import type { Area } from "./project";
 import { gather } from "./gather";
 import { mobSkin } from "./mobs";
@@ -163,6 +164,8 @@ export interface Scene {
   below: (e: Entity) => number;
   /** Where a project's work is, and how much of each box is done. */
   areas: Area[];
+  /** The subjects' routes, targets, work areas and trails, already placed on the screen. */
+  strokes: Stroke[];
   /** A project's design from above, a pixel a column from (x0, z0), or nothing to draw. */
   design: { image: CanvasImageSource & { width: number; height: number }; x0: number; z0: number } | null;
   /** Containers a subject has looked into, and how many of what is being searched for each holds. */
@@ -241,6 +244,7 @@ export class Overlay {
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(s.design.image, px, py, s.design.image.width * s.camera.scale, s.design.image.height * s.camera.scale);
     } else this.areas(s); // how much is left is shaded over the land as it is, not over the design
+    this.strokes(s.strokes);
     if (s.chunkGrid) this.chunkGrid(s);
     if (s.grid) this.cells(s, s.grid);
     if (s.hover && s.camera.scale >= 6) this.block(s, s.hover);
@@ -252,8 +256,55 @@ export class Overlay {
     for (const subject of s.subjects) this.subject(s, subject);
   }
 
+  /** Lines over the land: a dark edge under each so it reads on grass and on stone alike. */
+  strokes(list: Stroke[]): void {
+    const { ctx } = this;
+    ctx.save();
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    for (const s of list) {
+      const colour = look[s.colour];
+      ctx.beginPath();
+      s.points.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.setLineDash(s.dash ?? []);
+      if (s.fill) {
+        ctx.closePath();
+        ctx.globalAlpha = s.fill;
+        ctx.fillStyle = colour;
+        ctx.fill();
+      }
+      if (s.points.length > 1) {
+        ctx.globalAlpha = s.alpha * 0.55;
+        ctx.lineWidth = s.width + 2.5;
+        ctx.strokeStyle = look.ink;
+        ctx.stroke();
+        ctx.globalAlpha = s.alpha;
+        ctx.lineWidth = s.width;
+        ctx.strokeStyle = colour;
+        ctx.stroke();
+      }
+      if (s.ring) {
+        const [x, y] = s.points[s.points.length - 1]!;
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+        for (const [r, w, c] of [[7, 4.5, look.ink], [7, 2, colour]] as const) {
+          ctx.beginPath();
+          ctx.arc(x, y, r, 0, Math.PI * 2);
+          ctx.lineWidth = w;
+          ctx.strokeStyle = c;
+          ctx.stroke();
+        }
+        ctx.beginPath();
+        ctx.arc(x, y, 2, 0, Math.PI * 2);
+        ctx.fillStyle = colour;
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
   /** Over the land in three dimensions: who is where, already placed on the screen. Nothing else of the flat map's signs is drawn. */
-  marks(size: Size, dpr: number, list: { px: number; py: number; name: string | null; uuid?: string | null; subject: boolean; live: boolean; creature?: "monster" | "animal" }[]): void {
+  marks(size: Size, dpr: number, strokes: Stroke[], list: { px: number; py: number; name: string | null; uuid?: string | null; subject: boolean; live: boolean; creature?: "monster" | "animal" }[]): void {
     const { ctx } = this;
     const [w, h] = [Math.round(size.w * dpr), Math.round(size.h * dpr)];
     if (this.canvas.width !== w || this.canvas.height !== h) {
@@ -263,6 +314,7 @@ export class Overlay {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, size.w, size.h);
     this.hits = [];
+    this.strokes(strokes);
     this.taken = list.filter((m) => !m.creature).map((m) => [m.px - 14, m.py - 14, m.px + 14, m.py + 14]);
     // creatures first, as small dots under everyone's heads
     for (const m of list) {
