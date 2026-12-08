@@ -811,6 +811,7 @@ function showStatus(next: Status | null): void {
     else void api.surface().then((s) => {
       if (surfaceVersion !== version || !Array.isArray(s?.rows)) return;
       surface = s;
+      realView();
       regionKey = "";
       designImage = null;
       const pixels = designPixels(s);
